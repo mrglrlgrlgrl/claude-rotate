@@ -71,6 +71,22 @@ const context = vm.createContext({URL,URLSearchParams,location:{search:'?key=fak
   await vm.runInContext('refresh()',context,{timeout:1000});
   assert(elements.weekly.innerHTML.includes('<div class="sentence">&lt;mark') && !elements.weekly.innerHTML.includes('<mark'),'demand note missing or unescaped');
   assert(!elements.weekly.innerHTML.includes('weight-1'),'null demand must show the note only');
+  const monthHtml=()=>elements.weekly.innerHTML;
+  assert(!monthHtml().includes('Last 30') && !monthHtml().includes('At 5h limit'),'no weekly.month must render no month summary');
+  status.weekly.month=null;
+  await vm.runInContext('refresh()',context,{timeout:1000});
+  assert(!monthHtml().includes('days: used') && !monthHtml().includes('At 5h limit'),'a null weekly.month must render nothing');
+  status.weekly.month={spent_pct:260,capacity_pct:642.9,all_spent_h:120,days:30,accounts:{[value]:{spent_pct:170,limited_7d_h:120,limited_5h_h:48,known_5h_h:720}}};
+  await vm.runInContext('refresh()',context,{timeout:1000});
+  assert(monthHtml().includes(`<div class="sentence">Last 30 days: used 260% of 642.9% weekly quota available; every account spent for 120 h.</div>`),'the month sentence is missing');
+  assert(monthHtml().includes(`<tr><td>${E}</td><td>170%</td><td>120 h</td><td>48 h</td></tr>`) && !monthHtml().includes('recorded'),'the month table row is missing or unescaped');
+  status.weekly.month.accounts[value].known_5h_h=240;
+  await vm.runInContext('refresh()',context,{timeout:1000});
+  assert(monthHtml().includes('<td>48 h of 240 h recorded</td>') && !monthHtml().includes('<mark'),'short 5h data must show of K h recorded');
+  status.weekly.month.accounts={};
+  await vm.runInContext('refresh()',context,{timeout:1000});
+  assert(monthHtml().includes('Last 30 days: used') && !monthHtml().includes('<th>Account</th>'),'no accounts must show the sentence only');
+  delete status.weekly.month;
   for(const id of ['pills','accounts','weekly','alerts','devices','models','by-account','events','model-pie','account-pie','ver','model-since']){
     assert(!elements[id].innerHTML.includes('<mark'),id+' contains raw markup');
     assert(elements[id].innerHTML.includes('&lt;mark'),id+' lost escaped text');

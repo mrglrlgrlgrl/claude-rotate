@@ -556,6 +556,70 @@ check("samples older than 14 days leave rate_per_day, demand and rate_calc uncha
       and withold["rate_calc"]["history_days"] == R.RATE_HISTORY_DAYS == 14)
 check("...while the series now holds them", len(withold["series"]) == len(plain["series"]) + 3)
 
+# --- month_usage: what the stretches starting in the last 30 days used and lost to limits ---
+D = 86400
+hard_was = R.HARD_LIMIT
+R.HARD_LIMIT = 1.0
+ra2, rb2 = now + 2 * D, now + 4 * D  # each account's second weekly window ends ahead
+ra1, rb1 = ra2 - 7 * D, rb2 - 7 * D
+R.ACCOUNTS = {"a": {"name": "a"}, "b": {"name": "b", "weight": 0.5}}
+R.STATE = {"active_account": "a", "events": [], "accounts": {
+    "a": {"util_7d": 1.0, "reset_7d": ra2}, "b": {"util_7d": 1.0, "reset_7d": rb2}}}
+# one sample every 5 days from 30 days back; a and b each reset once (after the 3rd sample)
+a_rows = [(0.2, ra1, 0.0, None), (0.5, ra1, 1.0, None), (0.9, ra1, 1.0, None),
+          (0.1, ra2, 0.99, None), (0.4, ra2, 1.0, None), (1.0, ra2, 0.0, None)]
+b_rows = [(0.0, rb1, 0.0, None), (0.4, rb1, 0.0, None), (0.8, rb1, 0.0, None),
+          (0.1, rb2, 0.0, None), (0.3, rb2, 0.0, None), (1.0, rb2)]  # last: written before 5h was stored
+a_rows[1] = (0.5, ra1, 1.0, "future")  # 5h limit with the 5h window still ahead
+a_rows[2] = (0.9, ra1, 1.0, "past")    # the 5h window had already reset: not at the limit
+a_rows[4] = (0.4, ra2, 1.0, "future")
+b_rows[2] = (0.8, rb1, 1.0, "future")
+
+
+def month_entry(row, ts):
+    if len(row) == 2 or row[3] is None:
+        return list(row)
+    return [*row[:3], ts + H if row[3] == "future" else ts - H]
+
+
+R.HISTORY = [{"ts": now - (30 - 5 * k) * D, "accounts": {
+    "a": month_entry(a_rows[k], now - (30 - 5 * k) * D), "b": month_entry(b_rows[k], now - (30 - 5 * k) * D)}}
+    for k in range(6)]
+m = R.month_usage(now)
+# a rises 0.3 + 0.4 + 0.1 (the new window, in full) + 0.3 + 0.6 = 1.7; b rises 0.4 + 0.4
+# + 0.1 + 0.2 + 0.7 = 1.8 at weight 0.5 = 0.9. Six 5-day stretches cover 30 days at the
+# weights 1 + 0.5. Both are at 1.0 only in the last stretch (120 h), where a is at its
+# weekly limit and b is too; a's 5h limit holds in the stretches of samples 1 and 4
+# (sample 2's 5h reset had passed, sample 3 was under the limit), b's in sample 2.
+check("month_usage on a two-account 30-day history: exact per-account figures",
+      m["accounts"] == {"a": {"spent_pct": 170.0, "limited_7d_h": 120.0, "limited_5h_h": 240.0, "known_5h_h": 720.0},
+                        "b": {"spent_pct": 90.0, "limited_7d_h": 120.0, "limited_5h_h": 120.0, "known_5h_h": 600.0}})
+check("...and exact totals: spent, capacity 150 x 30 / 7, every account spent 120 h, 30 days",
+      (m["spent_pct"], m["capacity_pct"], m["all_spent_h"], m["days"]) == (260.0, 642.9, 120.0, 30.0))
+check("month_usage's spent equals weekly_series' final spent over the same samples",
+      R.weekly_series(now)[-1][3] == m["spent_pct"])
+R.HISTORY = [{"ts": now - 30.5 * D, "accounts": {"a": [0.2, ra1, 0.0, None], "b": [0.0, rb1, 0.0, None]}}] + R.HISTORY
+check("a sample 30.5 days back is a baseline only: the same month figures",
+      R.month_usage(now) == m)
+R.HISTORY = []
+check("month_usage is None with no stretch to count", R.month_usage(now) is None)
+
+# a 10-day history: days 10.0; two-element samples count in spent but not in known_5h_h
+R.ACCOUNTS = {"a": {"name": "a"}}
+R.STATE = {"active_account": "a", "events": [], "accounts": {"a": {"util_7d": 0.7, "reset_7d": ra2}}}
+R.HISTORY = [{"ts": now - 10 * D, "accounts": {"a": [0.2, ra2]}},
+             {"ts": now - 5 * D, "accounts": {"a": [0.6, ra2, 0.0, None]}}]
+m = R.month_usage(now)
+check("a 10-day history reports days 10.0 and spent 0.4 + 0.1 = 50.0",
+      m["days"] == 10.0 and m["spent_pct"] == m["accounts"]["a"]["spent_pct"] == 50.0)
+check("...the two-element sample counts in spent but only the 5 days of the four-element one in known_5h_h",
+      m["accounts"]["a"]["known_5h_h"] == 120.0 and m["accounts"]["a"]["limited_5h_h"] == 0.0
+      and m["capacity_pct"] == round(100 * 10 / 7, 1))
+R.HARD_LIMIT = hard_was
+R.ACCOUNTS = {"a": {"name": "a"}, "b": {"name": "b"}}
+R.STATE = {"active_account": "a", "events": [], "accounts": {}}
+R.HISTORY = []
+
 # an unreadable or invalid history file is ignored with a warning naming it
 for label, content in (("invalid JSON", "{not json"), ("a non-UTF-8 file", b"\xff\xfe\x00")):
     if isinstance(content, bytes):

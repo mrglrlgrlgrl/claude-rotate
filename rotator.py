@@ -1090,6 +1090,21 @@ def record_history(now: float) -> None:
         storage_error("history_write", exc)
 
 
+def weekly_rise(seen: dict, name: str, u: float, reset: float) -> float:
+    """The weekly usage an account gained at one sample, as a share of its own quota.
+    `seen` holds each account's (latest reset, highest usage) and the first sight is a
+    baseline. A new weekly window counts all of its usage, so a reset cancels nothing."""
+    last_reset, top = seen.get(name, (reset, u))
+    if reset > last_reset + 3600:
+        rise, top = u, u
+    elif u > top:
+        rise, top = u - top, u
+    else:
+        rise = 0.0
+    seen[name] = (max(reset, last_reset), top)
+    return rise
+
+
 def weekly_series(now: float) -> list:
     """[ts, used, capacity, spent] in % of one weekly quota. `used` sums each enabled
     account's current weekly usage (weighted), so it drops at that account's reset;
@@ -1102,12 +1117,7 @@ def weekly_series(now: float) -> list:
             u, reset = entry_values(entry)[:2]
             if name not in ACCOUNTS or disabled(name):
                 continue
-            last_reset, top = seen.get(name, (reset, u))  # first sight is a baseline
-            if reset > last_reset + 3600:  # a new weekly window: all of it is new usage
-                spent, top = spent + weight(name) * u, u
-            elif u > top:
-                spent, top = spent + weight(name) * (u - top), u
-            seen[name] = (max(reset, last_reset), top)
+            spent += weight(name) * weekly_rise(seen, name, u, reset)
             used += weight(name) * u
             cap += weight(name)
         points.append([round(sample["ts"]), round(used * 100, 1), round(cap * 100, 1), round(spent * 100, 1)])
@@ -1194,6 +1204,7 @@ def weekly_outlook(now: float) -> dict:
 
 
 RATE_RECENT_DAYS, RATE_HISTORY_DAYS, RATE_OLDER_WEIGHT, RATE_MIN_S = 7, 14, 0.25, 3600
+MONTH_DAYS = 30  # the stretches month_usage counts
 
 
 def weekly_stretches(now: float) -> list:
@@ -1211,6 +1222,55 @@ def weekly_stretches(now: float) -> list:
                  for n, e in sample["accounts"].items()
                  for u, reset in [entry_values(e)[:2]]))
             for sample, a, b in zip(samples, points, points[1:])]
+
+
+def month_usage(now: float) -> dict | None:
+    """What the stretches starting in the last MONTH_DAYS used and lost to limits, from the
+    same samples and rise rule as weekly_series (weekly_rise). Per enabled account:
+    `spent_pct` (weighted weekly rises, in % of one weekly quota), `limited_7d_h` (hours at
+    or over min(HARD_LIMIT, allowance)), `limited_5h_h` (hours with 5h usage at HARD_LIMIT
+    and the 5h reset ahead) and `known_5h_h` (hours of samples that carry 5h data). Totals:
+    `spent_pct`, `capacity_pct` (the weights x 100 x covered days / 7), `all_spent_h` (hours
+    weekly_stretches calls unavailable) and `days` covered. None while there is no stretch."""
+    samples, stretches = view_samples(now), weekly_stretches(now)
+    cutoff = round(now - MONTH_DAYS * 86400)  # a stretch's start is a rounded ts
+    accounts, seen = {}, {}
+    sec = cap = all_s = 0.0
+    for j, sample in enumerate(samples):
+        into = j > 0 and stretches[j - 1][0] >= cutoff  # this sample's rise ends that stretch
+        cur = stretches[j] if j < len(stretches) and stretches[j][0] >= cutoff else None
+        if cur:
+            sec += cur[1]
+            all_s += 0.0 if cur[3] else cur[1]
+        for name, entry in sample["accounts"].items():
+            if name not in ACCOUNTS or disabled(name):
+                continue
+            u, reset, u5, reset5 = entry_values(entry)
+            rise = weight(name) * weekly_rise(seen, name, u, reset)
+            if not (into or cur):
+                continue
+            a = accounts.setdefault(name, dict.fromkeys(
+                ("spent", "limited_7d", "limited_5h", "known_5h"), 0.0))
+            if into:
+                a["spent"] += rise
+            if cur:
+                cap += weight(name) * cur[1]
+                if u >= min(HARD_LIMIT, cap_allowance(name, reset, sample["ts"])):
+                    a["limited_7d"] += cur[1]
+                if u5 is not None:
+                    a["known_5h"] += cur[1]
+                    if u5 >= HARD_LIMIT and reset5 and reset5 > sample["ts"]:
+                        a["limited_5h"] += cur[1]
+    if not sec:
+        return None
+    return {"spent_pct": round(sum(a["spent"] for a in accounts.values()) * 100, 1),
+            "capacity_pct": round(cap * 100 / 7 / 86400, 1), "all_spent_h": round(all_s / 3600, 1),
+            "days": round(sec / 86400, 1),
+            "accounts": {n: {"spent_pct": round(a["spent"] * 100, 1),
+                             "limited_7d_h": round(a["limited_7d"] / 3600, 1),
+                             "limited_5h_h": round(a["limited_5h"] / 3600, 1),
+                             "known_5h_h": round(a["known_5h"] / 3600, 1)}
+                         for n, a in accounts.items()}}
 
 
 def weekly_demand(rate_per_day) -> dict:
@@ -1298,7 +1358,8 @@ async def rotate_status(request: Request):
         "recent_events": STATE["events"][-10:],
         "storage_errors": STORAGE_ERRORS,
         "config": CONFIG_STATUS,
-        "weekly": {**outlook, "demand": weekly_demand(outlook["rate_per_day"])},
+        "weekly": {**outlook, "demand": weekly_demand(outlook["rate_per_day"]),
+                   "month": month_usage(now)},
         "version": {"version": VERSION, "revision": REVISION},
     }
 
@@ -1855,8 +1916,13 @@ function demandLine(d){
   if(d.week_pct==null) return `<div class="sentence">${esc(d.note)}</div>`;
   const n=d.accounts_needed;
   return `<div class="sentence">At that rate a week needs ${esc(Math.round(d.week_pct))}% of one weekly quota: ${esc(n)} weight-1 account${n===1?'':'s'}; you have ${esc(Math.round(d.capacity_pct))}%.</div>`}
+function monthLine(m){
+  if(!m) return '';
+  const win=m.days*24, rows=Object.entries(m.accounts||{}).map(([n,a])=>`<tr><td>${esc(n)}</td><td>${esc(a.spent_pct)}%</td><td>${esc(a.limited_7d_h)} h</td><td>${esc(a.limited_5h_h)} h${a.known_5h_h+0.1<win?` of ${esc(a.known_5h_h)} h recorded`:''}</td></tr>`).join('');
+  return `<div class="sentence">Last ${esc(m.days)} days: used ${esc(m.spent_pct)}% of ${esc(m.capacity_pct)}% weekly quota available; every account spent for ${esc(m.all_spent_h)} h.</div>`
+    +(rows?`<table><tr><th>Account</th><th>Used</th><th>At weekly limit</th><th>At 5h limit</th></tr>${rows}</table>`:'')}
 function sentence(p,now){
-  return sentence1(p,now)+demandLine(p.demand)}
+  return sentence1(p,now)+demandLine(p.demand)+monthLine(p.month)}
 function sentence1(p,now){
   const rate=p.rate_per_day==null?'':`At the current rate (${p.rate_per_day}% of a weekly quota per day), `;
   if(p.eta) return `<div class="sentence">${rate}every account ${p.eta<=now+60?'is at 100% now':'is spent at <b>'+esc(when(p.eta))+'</b>'}; quota returns at ${esc(when(p.back))} when ${esc(p.back_account)} resets.</div>`;

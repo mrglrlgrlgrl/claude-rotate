@@ -398,6 +398,16 @@ rate-limit headers:
   (`weekly_cap` and `weekly_pacing`) and `hard_limit`, so time when every
   account had run out does not understate it. Limit: the burn rate ignores 5h
   limits, so time when every account was 5h-limited still counts as available.
+  Under the demand line, one more sentence reads "Last N days: used X% of Y%
+  weekly quota available; every account spent for Z h." It covers the stretches
+  that start in the last 30 days (N is under 30 while the history is short):
+  X adds up the weekly rises with the burn rate's rule, so a new weekly window
+  counts all of its usage; Y is the combined weekly capacity over those days; Z
+  is the time no account was available. A table lists each account's use, the
+  hours at its weekly limit (the lower of `hard_limit` and its allowance) and
+  the hours at its 5h limit. Samples written before 5h usage was stored carry
+  no 5h data, so the 5h column then reads "of K h recorded" for the time it
+  covers.
 - **Devices**: every registered device (online status, last seen, last model)
   and every removed device that still has history, with usage over 24 h, 7 d,
   30 d and all time plus a 30-day cost trend. 7 d and 30 d are calendar days,
@@ -431,7 +441,7 @@ The 24 h figures come from the audit log. Longer periods come from
 minute. On first start it is rebuilt once from `audit.jsonl` and its rotated
 copies, so all time reaches back as far as those logs do.
 
-JSON endpoints: `/rotate/status` (accounts, each with its `private_to` owners as a list or null, its `weekly_cap`, `weekly_pacing` and `weekly_allowance` (the weekly use allowed now, or null with neither setting), its `final_window` (the configured string or null) and `in_final_window` (true inside the window), + switch events, + `weekly.rate_calc`, the working of `weekly.rate_per_day` (`recent_days`, `older_weight`, `history_days`, `min_h`, and the `history_h`, `recent_h`, `older_h`, `recent_rise` and `older_rise` it counted; present with a `note` too), + `weekly.demand`, the weekly demand figures (`week_pct`, 7 x `weekly.rate_per_day`, with `capacity_pct`, `accounts_needed`, `shortfall_pct` and a `note` while there is no rate), + `version`, the running `version` and `revision`) and
+JSON endpoints: `/rotate/status` (accounts, each with its `private_to` owners as a list or null, its `weekly_cap`, `weekly_pacing` and `weekly_allowance` (the weekly use allowed now, or null with neither setting), its `final_window` (the configured string or null) and `in_final_window` (true inside the window), + switch events, + `weekly.rate_calc`, the working of `weekly.rate_per_day` (`recent_days`, `older_weight`, `history_days`, `min_h`, and the `history_h`, `recent_h`, `older_h`, `recent_rise` and `older_rise` it counted; present with a `note` too), + `weekly.demand`, the weekly demand figures (`week_pct`, 7 x `weekly.rate_per_day`, with `capacity_pct`, `accounts_needed`, `shortfall_pct` and a `note` while there is no rate), + `weekly.month`, the last 30 days of use (`spent_pct`, `capacity_pct`, `all_spent_h` and `days`, with `accounts` holding each enabled account's `spent_pct`, `limited_7d_h`, `limited_5h_h` and `known_5h_h`; null while there is no history), + `version`, the running `version` and `revision`) and
 `/rotate/stats` (rollups, alerts, `model_devices`, the 24 h usage per model per device (`model_devices[model][device]` holds the same `requests`, token and `cost_usd` fields as a `by_model` row), and the longer `periods`), same `?key=` or `Authorization: Bearer`
 auth. Audit trail: `logs/audit.jsonl`, one JSON record per request, with a
 `session` field holding the client's own session id (Claude Code's
