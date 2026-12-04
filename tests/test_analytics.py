@@ -458,7 +458,11 @@ wk = status["weekly"]
 check("/rotate/status: weekly.demand.week_pct is 7 x weekly.rate_per_day",
       wk["rate_per_day"] is not None and wk["demand"]["week_pct"] == round(7 * wk["rate_per_day"], 1)
       and wk["demand"]["note"] is None)
+check("/rotate/status: weekly.without carries the baseline and each account's replay",
+      set(wk["without"]) == {"baseline", "accounts", "days", "no_5h"}
+      and set(wk["without"]["accounts"]) == {"a", "b"})
 R.HISTORY = []
+R.WITHOUT_CACHE = None
 check("/rotate/status: no rate gives the demand note",
       asyncio.run(R.rotate_status(type("Req", (), {"headers": {"tailscale-user-login": "x"}})()))
       ["weekly"]["demand"]["week_pct"] is None)
@@ -615,6 +619,84 @@ check("a 10-day history reports days 10.0 and spent 0.4 + 0.1 = 50.0",
 check("...the two-element sample counts in spent but only the 5 days of the four-element one in known_5h_h",
       m["accounts"]["a"]["known_5h_h"] == 120.0 and m["accounts"]["a"]["limited_5h_h"] == 0.0
       and m["capacity_pct"] == round(100 * 10 / 7, 1))
+R.HARD_LIMIT = hard_was
+R.ACCOUNTS = {"a": {"name": "a"}, "b": {"name": "b"}}
+R.STATE = {"active_account": "a", "events": [], "accounts": {}}
+R.HISTORY = []
+
+# --- weekly_without: the month replayed with each account removed ---
+R.HARD_LIMIT = 1.0
+wres = {"a": now + 5 * D, "b": now + 6 * D, "c": now + 7 * D}  # a resets soonest: spent first
+r5 = now + 100 * H
+ZERO = {"all_spent_h": 0.0, "unserved_pct": 0.0}
+
+
+def drop_fixture(rows):
+    """rows: per account, its entry at now - 30 h, - 20 h, - 10 h and the one STATE holds now."""
+    R.ACCOUNTS = {n: {"name": n} for n in rows}
+    R.HISTORY = [{"ts": now - (30 - 10 * i) * H, "accounts": {n: r[i] for n, r in rows.items()}}
+                 for i in range(3)]
+    R.STATE = {"active_account": "a", "events": [], "accounts": {
+        n: dict(zip(("util_7d", "reset_7d", "util_5h", "reset_5h"), r[3])) for n, r in rows.items()}}
+    R.WITHOUT_CACHE = None
+
+
+# Three accounts each rise 20 points per 10 h stretch: demand 60, 60, 60 = 180 of 300. Two
+# accounts hold 200, so removing any one serves it all.
+drop_fixture({n: [[0.0, wres[n]], [0.2, wres[n]], [0.4, wres[n]], [0.6, wres[n]]] for n in "abc"})
+w = R.weekly_without(now, 48.0)
+check("demand 180 fits two accounts' 200: baseline and every removal serve it all",
+      w["baseline"] == ZERO and w["accounts"] == {"a": ZERO, "b": ZERO, "c": ZERO})
+check("...the days replayed are the 30 h of stretches, and no account has 5h data",
+      w["days"] == round(30 / 24, 1) and w["no_5h"] == ["a", "b", "c"])
+# 25 points per account per stretch: demand 75, 75, 75 = 225. Without one account the other
+# two take 75, then 25 + 50, then 50 and leave 25 unmet in the last 10 h stretch: 10 h x 25 /
+# 75 = 3.3 h, and 25 / 225 = 11.1 %.
+drop_fixture({n: [[0.0, wres[n]], [0.25, wres[n]], [0.5, wres[n]], [0.75, wres[n]]] for n in "abc"})
+w = R.weekly_without(now, 48.0)
+check("demand 225 needs all three: baseline 0, each removal leaves 25 unmet",
+      w["baseline"] == ZERO and set(w["accounts"]) == {"a", "b", "c"}
+      and all(v == {"all_spent_h": 3.3, "unserved_pct": 11.1} for v in w["accounts"].values()))
+
+# 5h: a's 5h use rises 0.25 for every 0.05 of weekly use (k = 5), so one 5h window holds 20
+# weighted points of its spending. b rises 5, 35 and 5 points beside a's 5, 5 and 5: demand
+# 10, 40, 10 = 60, far under a's weekly 100. Baseline: a takes 20 and b 20 of the 40. Without
+# b, a spends 20 of the 40 and 20 is unmet: 10 h x 20 / 40 = 5.0 h, and 20 / 60 = 33.3 %.
+five = {"a": [[0.0, wres["a"], 0.0, r5], [0.05, wres["a"], 0.25, r5], [0.10, wres["a"], 0.5, r5],
+              [0.15, wres["a"], 0.75, r5]],
+        "b": [[0.0, wres["b"]], [0.05, wres["b"]], [0.40, wres["b"]], [0.45, wres["b"]]]}
+drop_fixture(five)
+w = R.weekly_without(now, 48.0)
+check("a's 5h ceiling alone cannot carry the 40-point burst: removing b leaves 20 unmet",
+      w["accounts"]["b"] == {"all_spent_h": 5.0, "unserved_pct": 33.3})
+check("...baseline and removing a (b has no 5h ceiling) serve it all; b is listed in no_5h",
+      w["baseline"] == ZERO and w["accounts"]["a"] == ZERO and w["no_5h"] == ["b"])
+drop_fixture({"a": [e[:2] for e in five["a"]], "b": five["b"]})
+w = R.weekly_without(now, 48.0)
+check("the same history with two-element samples: no 5h ceiling, 0 everywhere, both in no_5h",
+      w["baseline"] == ZERO and w["accounts"] == {"a": ZERO, "b": ZERO} and w["no_5h"] == ["a", "b"])
+
+# Both accounts are at 100% for the last two stretches (nothing available, demand unobserved),
+# so each is filled at the burn rate: 48 per day x 10 h = 20. The first stretch rises 40 + 40
+# into the 40 + 40 left. Baseline: 40 unmet of 120 = 33.3 %, 20 h. Without a, b has 40 of 80
+# in the first stretch: 40 + 20 + 20 unmet of 120 = 66.7 %, 10 + 10 + 5 = 25 h.
+drop_fixture({n: [[0.6, wres[n]], [1.0, wres[n]], [1.0, wres[n]], [1.0, wres[n]]] for n in "ab"})
+w = R.weekly_without(now, 48.0)
+check("stretches with no account available are filled at the burn rate: exact unmet",
+      w["baseline"] == {"all_spent_h": 20.0, "unserved_pct": 33.3}
+      and w["accounts"]["a"] == w["accounts"]["b"] == {"all_spent_h": 25.0, "unserved_pct": 66.7})
+R.WITHOUT_CACHE = None
+check("with no burn rate the field holds only a note",
+      R.weekly_without(now, None) == {"note": "not enough history with an account available yet"})
+
+# cached on the last sample's ts: the same object until a new sample is recorded
+drop_fixture({n: [[0.0, wres[n]], [0.25, wres[n]], [0.5, wres[n]], [0.75, wres[n]]] for n in "abc"})
+first = R.weekly_without(now, 48.0)
+check("a second call with no new sample returns the cached object",
+      R.weekly_without(now, 48.0) is first)
+R.HISTORY.append({"ts": now - 5 * H, "accounts": {n: [0.75, wres[n]] for n in "abc"}})
+check("a newly recorded sample recomputes it", R.weekly_without(now, 48.0) is not first)
+R.WITHOUT_CACHE = None
 R.HARD_LIMIT = hard_was
 R.ACCOUNTS = {"a": {"name": "a"}, "b": {"name": "b"}}
 R.STATE = {"active_account": "a", "events": [], "accounts": {}}

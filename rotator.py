@@ -1283,6 +1283,97 @@ def month_usage(now: float) -> dict | None:
                          for n, a in accounts.items()}}
 
 
+WITHOUT_CACHE = None  # (ts of the last recorded sample, result) of weekly_without
+
+
+def weekly_without(now: float, rate_per_day) -> dict:
+    """Replay the stretches starting in the last MONTH_DAYS with every enabled account
+    (`baseline`) and with each one removed (`accounts`), spending each stretch's demand
+    consume-first (spend_consume_first), skipping an account at a ceiling. Demand is the
+    stretch's weighted weekly rise, or the burn rate `rate_per_day` (% of one weekly quota,
+    from weekly_outlook) x the stretch's seconds where no account was available. Each
+    account starts at its first sampled weekly use and returns to 0 at an observed reset
+    (the weekly_rise rule). Its weekly ceiling is min(HARD_LIMIT, cap_allowance) at the
+    stretch. Its 5h ceiling is HARD_LIMIT, with 5h use k x its own weekly spend, k being its
+    5h rises over its weekly rises where both are recorded and neither window reset (a 5h
+    reset is a reset_5h more than 600 s later). A 5h window opens at the first stretch the
+    account spends in after the last one ended and lasts 5 h; an account without a usable k
+    is in `no_5h` and has no 5h ceiling. Per run `all_spent_h` (stretch seconds x unmet /
+    demand) and `unserved_pct` (unmet / demand); `days` is the time covered. Stretches are
+    whole steps: a burst shorter than one is not seen. Cached until a sample is recorded."""
+    global WITHOUT_CACHE
+    key = HISTORY[-1]["ts"] if HISTORY else None
+    if WITHOUT_CACHE and WITHOUT_CACHE[0] == key:
+        return WITHOUT_CACHE[1]
+    WITHOUT_CACHE = (key, {"note": "not enough history with an account available yet"})
+    if rate_per_day is None:
+        return WITHOUT_CACHE[1]
+    samples, stretches = view_samples(now), weekly_stretches(now)
+    cutoff = round(now - MONTH_DAYS * 86400)  # a stretch's start is a rounded ts
+    rows, sums = [], {}  # rows: (start, seconds, demand, {name: entry values at its start})
+    for j, (start, sec, rise, ok) in enumerate(stretches):
+        if start < cutoff:
+            continue
+        entries = {n: entry_values(e) for n, e in samples[j]["accounts"].items()
+                   if n in ACCOUNTS and not disabled(n)}
+        rows.append((start, sec, rise if ok else rate_per_day / 86400 * sec, entries))
+        for n, (u, reset, u5, reset5) in entries.items():
+            if n not in samples[j + 1]["accounts"]:
+                continue
+            u_2, reset_2, u5_2, reset5_2 = entry_values(samples[j + 1]["accounts"][n])
+            if None in (u5, reset5, u5_2, reset5_2) or reset_2 > reset + 3600 or reset5_2 > reset5 + 600:
+                continue
+            sums.setdefault(n, [0.0, 0.0])
+            sums[n][0] += max(0.0, u_2 - u)
+            sums[n][1] += max(0.0, u5_2 - u5)
+    if not rows:
+        WITHOUT_CACHE = (key, {"note": "no usage history to replay yet"})
+        return WITHOUT_CACHE[1]
+    names = sorted({n for row in rows for n in row[3]})
+    k = {n: s[1] / s[0] for n, s in sums.items() if s[0] > 0 and s[1] > 0}
+    total = sum(row[2] for row in rows)
+
+    def run(skip):
+        sim = {}  # name: [weekly use, latest reset, 5h use, 5h window end]
+        unmet_all = hours = 0.0
+        for start, sec, demand, entries in rows:
+            live = {n: e for n, e in entries.items() if n != skip}
+            for n, (u, reset, _, _) in live.items():
+                if n not in sim:
+                    sim[n] = [u, reset, 0.0, None]
+                    continue
+                if reset > sim[n][1] + 3600:
+                    sim[n][0] = 0.0
+                sim[n][1] = max(reset, sim[n][1])
+                if sim[n][3] is not None and start >= sim[n][3]:
+                    sim[n][2], sim[n][3] = 0.0, None
+
+            def room(n):
+                share = weight(n) * 100  # weighted % of one quota per unit of own use
+                left = min(HARD_LIMIT, cap_allowance(n, live[n][1], start)) - sim[n][0]
+                if n in k:
+                    left = min(left, (HARD_LIMIT - sim[n][2]) / k[n])
+                return left * share
+            takes, unmet = spend_consume_first(demand, sorted(live, key=lambda n: live[n][1]), room)
+            for n, take in takes.items():
+                if take > 0:
+                    sim[n][0] += take / (weight(n) * 100)
+                    if n in k:
+                        sim[n][2] += k[n] * take / (weight(n) * 100)
+                        if sim[n][3] is None:
+                            sim[n][3] = start + 5 * 3600
+            if demand > 0:
+                unmet_all += max(0.0, unmet)
+                hours += sec * max(0.0, unmet) / demand
+        return {"all_spent_h": round(hours / 3600, 1),
+                "unserved_pct": round(unmet_all / total * 100, 1) if total else 0.0}
+    WITHOUT_CACHE = (key, {
+        "baseline": run(None), "accounts": {n: run(n) for n in names},
+        "days": round(sum(row[1] for row in rows) / 86400, 1),
+        "no_5h": [n for n in names if n not in k]})
+    return WITHOUT_CACHE[1]
+
+
 def weekly_demand(rate_per_day) -> dict:
     """Weekly demand in % of one weight-1 weekly quota: 7 days of the burn rate
     weekly_outlook reports (None while it has too little history), against the
@@ -1369,7 +1460,8 @@ async def rotate_status(request: Request):
         "storage_errors": STORAGE_ERRORS,
         "config": CONFIG_STATUS,
         "weekly": {**outlook, "demand": weekly_demand(outlook["rate_per_day"]),
-                   "month": month_usage(now)},
+                   "month": month_usage(now),
+                   "without": weekly_without(now, outlook["rate_per_day"])},
         "version": {"version": VERSION, "revision": REVISION},
     }
 
