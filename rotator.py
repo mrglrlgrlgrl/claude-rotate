@@ -1283,7 +1283,7 @@ def month_usage(now: float) -> dict | None:
                          for n, a in accounts.items()}}
 
 
-WITHOUT_CACHE = None  # (ts of the last recorded sample, result) of weekly_without
+WITHOUT_CACHE = None  # (key, result) of weekly_without; see its docstring for the key
 
 
 def weekly_without(now: float, rate_per_day) -> dict:
@@ -1300,13 +1300,15 @@ def weekly_without(now: float, rate_per_day) -> dict:
     account spends in after the last one ended and lasts 5 h; an account without a usable k
     is in `no_5h` and has no 5h ceiling. Per run `all_spent_h` (stretch seconds x unmet /
     demand) and `unserved_pct` (unmet / demand); `days` is the time covered. Stretches are
-    whole steps: a burst shorter than one is not seen. Cached until a sample is recorded."""
+    whole steps: a burst shorter than one is not seen. Cached until a sample is recorded, the
+    set of enabled accounts changes or the burn rate does; a failed run caches nothing."""
     global WITHOUT_CACHE
-    key = HISTORY[-1]["ts"] if HISTORY else None
+    key = (HISTORY[-1]["ts"] if HISTORY else None,
+           tuple(sorted(n for n in ACCOUNTS if not disabled(n))), rate_per_day)
     if WITHOUT_CACHE and WITHOUT_CACHE[0] == key:
         return WITHOUT_CACHE[1]
-    WITHOUT_CACHE = (key, {"note": "not enough history with an account available yet"})
     if rate_per_day is None:
+        WITHOUT_CACHE = (key, {"note": "not enough history with an account available yet"})
         return WITHOUT_CACHE[1]
     samples, stretches = view_samples(now), weekly_stretches(now)
     cutoff = round(now - MONTH_DAYS * 86400)  # a stretch's start is a rounded ts

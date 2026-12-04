@@ -696,6 +696,30 @@ check("a second call with no new sample returns the cached object",
       R.weekly_without(now, 48.0) is first)
 R.HISTORY.append({"ts": now - 5 * H, "accounts": {n: [0.75, wres[n]] for n in "abc"}})
 check("a newly recorded sample recomputes it", R.weekly_without(now, 48.0) is not first)
+drop_fixture({n: [[0.0, wres[n]], [0.25, wres[n]], [0.5, wres[n]], [0.75, wres[n]]] for n in "abc"})
+first = R.weekly_without(now, 48.0)
+check("the same samples, accounts and rate return the cached object",
+      R.weekly_without(now, 48.0) is first)
+check("a changed burn rate recomputes it", R.weekly_without(now, 24.0) is not first)
+second = R.weekly_without(now, 24.0)
+R.ACCOUNTS["c"]["disabled"] = True
+third = R.weekly_without(now, 24.0)
+check("disabling an account recomputes it without that account",
+      third is not second and set(second["accounts"]) == {"a", "b", "c"}
+      and "c" not in third["accounts"])
+check("...and the same set again returns the cached object", R.weekly_without(now, 24.0) is third)
+# a failed run caches nothing: the interim note is not served on the next call
+drop_fixture({n: [[0.0, wres[n]], [0.25, wres[n]], [0.5, wres[n]], [0.75, wres[n]]] for n in "abc"})
+view_was = R.view_samples
+R.view_samples = lambda _now: 1 / 0
+try:
+    R.weekly_without(now, 48.0)
+    raised = False
+except ZeroDivisionError:
+    raised = True
+R.view_samples = view_was
+check("a failed compute raises and leaves the cache empty", raised and R.WITHOUT_CACHE is None)
+check("the next call computes the replay, not an interim note", "baseline" in R.weekly_without(now, 48.0))
 R.WITHOUT_CACHE = None
 R.HARD_LIMIT = hard_was
 R.ACCOUNTS = {"a": {"name": "a"}, "b": {"name": "b"}}
