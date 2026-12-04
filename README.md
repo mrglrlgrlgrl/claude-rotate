@@ -383,9 +383,9 @@ rate-limit headers:
   sample. On a wide panel, where all history and the projection fit at 40 px
   or more per day, the chart shows all of it without scrolling. Hover or tap
   for values; **Table** shows the same data as a table. History is sampled
-  every 30 min into `usage_history.json` next to `state.json` and kept 365
-  days, with the 5h usage and 5h reset of each account in every sample from
-  this version on (older samples hold the weekly values only). The chart
+  every 30 min into `usage_history.json` next to `state.json` and kept
+  365 days, with the 5h usage and 5h reset of each account in every sample
+  from this version on (older samples hold the weekly values only). The chart
   shows the last 31 days, and the burn rate uses the last 14.
   One line under the chart gives the weekly demand: the burn rate shown in
   the sentence above it and on the Burn rate tile, times 7 days, as a share of
@@ -914,8 +914,8 @@ These limits follow the same spirit as the [comparison](#comparison-with-similar
   is disposable (quota state is re-learned from the first responses; you only
   lose the events history), and `logs/` and `usage_history.json` are
   disposable analytics. `usage_history.json` is rewritten whole every 30 min
-  and reaches about 4.5 MB at its 365-day cap with four accounts (about 12 KiB
-  a day). `device_usage.json` is rebuilt from `logs/` if lost,
+  and reaches about 4.5 MB at its cap of 365 days with four accounts (about
+  12 KiB a day). `device_usage.json` is rebuilt from `logs/` if lost,
   but all-time totals older than the oldest kept log go with it.
 - **Upgrades.** For the Debian service, run `sudo ./install.sh` from the newer
   reviewed checkout; it builds a new immutable release and switches to it. Roll
