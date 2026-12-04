@@ -375,7 +375,7 @@ rate-limit headers:
   consume-first, pauses usage while every account is spent, and drops it at
   each projected reset; it states when every account first reaches 100% and
   when the next reset brings quota back. The rate counts only rises in usage,
-  so a reset does not cancel consumption. It covers all retained history, with
+  so a reset does not cancel consumption. It covers the last 14 days, with
   the last 7 days weighted 4 times the older days, and counts only time when an
   account was available under its allowance and `hard_limit`. Periods when
   every account was or will be at its limit are shaded. The chart opens on 7.5
@@ -383,7 +383,10 @@ rate-limit headers:
   sample. On a wide panel, where all history and the projection fit at 40 px
   or more per day, the chart shows all of it without scrolling. Hover or tap
   for values; **Table** shows the same data as a table. History is sampled
-  every 30 min into `usage_history.json` next to `state.json` and kept 14 days.
+  every 30 min into `usage_history.json` next to `state.json` and kept 365
+  days, with the 5h usage and 5h reset of each account in every sample from
+  this version on (older samples hold the weekly values only). The chart
+  shows the last 31 days, and the burn rate uses the last 14.
   One line under the chart gives the weekly demand: the burn rate shown in
   the sentence above it and on the Burn rate tile, times 7 days, as a share of
   one weekly quota, and the number of weight-1 accounts that covers it next to
@@ -393,8 +396,8 @@ rate-limit headers:
   stretch counts toward the burn rate only when an account was available at
   its start, meaning under both its weekly allowance at that time
   (`weekly_cap` and `weekly_pacing`) and `hard_limit`, so time when every
-  account had run out does not understate it. Limit: the history holds no 5h
-  data, so time when every account was 5h-limited still counts as available.
+  account had run out does not understate it. Limit: the burn rate ignores 5h
+  limits, so time when every account was 5h-limited still counts as available.
 - **Devices**: every registered device (online status, last seen, last model)
   and every removed device that still has history, with usage over 24 h, 7 d,
   30 d and all time plus a 30-day cost trend. 7 d and 30 d are calendar days,
@@ -910,7 +913,9 @@ These limits follow the same spirit as the [comparison](#comparison-with-similar
   the Debian service) are the whole identity of the install. `state.json`
   is disposable (quota state is re-learned from the first responses; you only
   lose the events history), and `logs/` and `usage_history.json` are
-  disposable analytics. `device_usage.json` is rebuilt from `logs/` if lost,
+  disposable analytics. `usage_history.json` is rewritten whole every 30 min
+  and reaches about 4.5 MB at its 365-day cap with four accounts (about 12 KiB
+  a day). `device_usage.json` is rebuilt from `logs/` if lost,
   but all-time totals older than the oldest kept log go with it.
 - **Upgrades.** For the Debian service, run `sudo ./install.sh` from the newer
   reviewed checkout; it builds a new immutable release and switches to it. Roll
@@ -1058,7 +1063,7 @@ those taken from other forks.
 - Logged the client's session id as `session` in the audit record (never shown or returned), added `model_devices` to `/rotate/stats`, and listed the devices that sent each model on the panel's 24 h By model rows ([803eeba](https://github.com/mrglrlgrlgrl/claude-rotate/commit/803eeba)).
 - Made `model_devices` in `/rotate/stats` a usage bucket per model per device, and replaced the panel's "from" line with click-to-expand device rows under each 24 h By model row that two or more devices sent ([31550dd](https://github.com/mrglrlgrlgrl/claude-rotate/commit/31550dd)).
 - Ordered the panel's account cards by priority, enabled before disabled within a priority, then config order ([5418d3f](https://github.com/mrglrlgrlgrl/claude-rotate/commit/5418d3f)).
-- Weighted the burn rate to the last 7 days over all retained history (older days count a quarter), counting only time when an account was available, so one busy or idle day no longer swings it ([3f8436a](https://github.com/mrglrlgrlgrl/claude-rotate/commit/3f8436a)).
+- Weighted the burn rate to the last 7 days over the retained history, since limited to 14 days (older days count a quarter), counting only time when an account was available, so one busy or idle day no longer swings it ([3f8436a](https://github.com/mrglrlgrlgrl/claude-rotate/commit/3f8436a)).
 - Showed "since" on the panel's By model card, as By account does, and drew the whole weekly chart without a scroll bar on a wide panel ([197b356](https://github.com/mrglrlgrlgrl/claude-rotate/commit/197b356)).
 - Made the weekly demand line the burn rate times 7 days, so the tile, the sentence and the line show one rate, and dropped its own window and minimum and the `rate_per_day`, `measured_h` and `window_h` fields of `weekly.demand` ([19c75fc](https://github.com/mrglrlgrlgrl/claude-rotate/commit/19c75fc)).
 - Showed the burn rate working in a popup from a How button on the panel's burn rate tile, and added `weekly.rate_calc` to `/rotate/status` ([ed5adbe](https://github.com/mrglrlgrlgrl/claude-rotate/commit/ed5adbe)).

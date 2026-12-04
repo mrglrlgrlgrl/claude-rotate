@@ -20,7 +20,8 @@ Per request, the proxy:
      account is spent (hold_max_s), so unattended runs finish on their own,
   8. refreshes the usage of idle accounts with a 1-token request every
      refresh_idle_s, so quota spent outside the proxy is seen before a switch,
-  9. keeps 14 days of weekly usage for the panel's chart and run-out estimate,
+  9. keeps a year of weekly and 5h usage samples, of which the panel's chart and
+     run-out estimate use the last 31 and 14 days,
      and daily totals per device and model for its 7-day, 30-day and all-time views.
 
 GET /rotate/status (device-key auth) returns live state for the admin page.
@@ -1033,7 +1034,8 @@ async def refresh_loop() -> None:
 
 
 HISTORY_PATH = STATE_PATH.with_name("usage_history.json")
-HISTORY_DAYS, SAMPLE_S, PROJECT_DAYS = 14, 1800, 7.5
+HISTORY_DAYS, SAMPLE_S, PROJECT_DAYS = 365, 1800, 7.5
+VIEW_DAYS = 31  # the part of HISTORY the chart and /rotate/status walk
 
 
 def load_history() -> list:
@@ -1052,12 +1054,26 @@ HISTORY = load_history()
 
 
 def weekly_snapshot() -> dict:
-    return {n: [round(util_7d(n), 4), STATE["accounts"][n]["reset_7d"]] for n in ACCOUNTS
+    """Per enabled account [util_7d, reset_7d, util_5h, reset_5h]; reset_5h is None when unknown."""
+    return {n: [round(util_7d(n), 4), STATE["accounts"][n]["reset_7d"],
+                round(utilization(n), 4), STATE["accounts"][n].get("reset_5h")] for n in ACCOUNTS
             if not disabled(n) and STATE["accounts"].get(n, {}).get("reset_7d")}
 
 
+def entry_values(entry: list) -> tuple:
+    """(util_7d, reset_7d, util_5h, reset_5h) of one stored entry. A two-element entry,
+    written before 5h usage was stored, reads as 5h unknown (None, None)."""
+    return (*entry[:4], *([None] * (4 - len(entry[:4]))))
+
+
+def view_samples(now: float) -> list:
+    """The samples of the last VIEW_DAYS plus one for now: all the chart and rate read."""
+    start = now - VIEW_DAYS * 86400
+    return [s for s in HISTORY if s["ts"] >= start] + [{"ts": now, "accounts": weekly_snapshot()}]
+
+
 def record_history(now: float) -> None:
-    """One weekly-usage snapshot of every enabled account per SAMPLE_S, kept HISTORY_DAYS."""
+    """One usage snapshot of every enabled account per SAMPLE_S, kept HISTORY_DAYS."""
     if HISTORY and now - HISTORY[-1]["ts"] < SAMPLE_S:
         return
     snapshot = weekly_snapshot()
@@ -1080,9 +1096,10 @@ def weekly_series(now: float) -> list:
     `capacity` sums the weights. `spent` adds up the weekly rises seen since the first
     sample, so the run-out rate can be measured without resets cancelling usage."""
     points, spent, seen = [], 0.0, {}
-    for sample in HISTORY + [{"ts": now, "accounts": weekly_snapshot()}]:
+    for sample in view_samples(now):
         used = cap = 0.0
-        for name, (u, reset) in sample["accounts"].items():
+        for name, entry in sample["accounts"].items():
+            u, reset = entry_values(entry)[:2]
             if name not in ACCOUNTS or disabled(name):
                 continue
             last_reset, top = seen.get(name, (reset, u))  # first sight is a baseline
@@ -1101,9 +1118,9 @@ def weekly_outlook(now: float) -> dict:
     """The chart's series plus a PROJECT_DAYS projection: spend the burn rate
     consume-first (soonest weekly reset first); while every enabled account is at
     100% usage pauses until the next reset. `eta` is the first such moment. The rate
-    covers all retained history: stretches that start in the last RATE_RECENT_DAYS
-    weigh 1, older ones RATE_OLDER_WEIGHT, and only stretches with an account
-    available (weekly_stretches) count."""
+    covers stretches that start in the last RATE_HISTORY_DAYS: those in the last
+    RATE_RECENT_DAYS weigh 1, older ones RATE_OLDER_WEIGHT, and only stretches with an
+    account available (weekly_stretches) count."""
     points = weekly_series(now)
     out = {"series": [p[:3] for p in points], "projection": [], "rate_per_day": None,
            "eta": None, "back": None, "back_account": None,
@@ -1114,6 +1131,8 @@ def weekly_outlook(now: float) -> dict:
     num = den = counted = history_s = 0.0
     tiers = {True: [0.0, 0.0], False: [0.0, 0.0]}  # recent?: [seconds, rise]
     for start, sec, rise, ok in weekly_stretches(now):
+        if start < round(now - RATE_HISTORY_DAYS * 86400):  # start is a rounded ts
+            continue
         history_s += sec
         if ok:
             is_recent = start >= recent
@@ -1123,7 +1142,7 @@ def weekly_outlook(now: float) -> dict:
             tiers[is_recent][1] += rise
     out["rate_calc"] = {  # the inputs of the rate below, for the panel's working
         "recent_days": RATE_RECENT_DAYS, "older_weight": RATE_OLDER_WEIGHT,
-        "history_days": HISTORY_DAYS, "min_h": RATE_MIN_S / 3600,
+        "history_days": RATE_HISTORY_DAYS, "min_h": RATE_MIN_S / 3600,
         "history_h": round(history_s / 3600, 1),
         "recent_h": round(tiers[True][0] / 3600, 1), "older_h": round(tiers[False][0] / 3600, 1),
         "recent_rise": round(tiers[True][1], 1), "older_rise": round(tiers[False][1], 1)}
@@ -1132,7 +1151,7 @@ def weekly_outlook(now: float) -> dict:
         return out
     rate = num / den  # % of one weekly quota per second
     out["rate_per_day"] = round(rate * 86400, 1)
-    accts = {n: [u * 100, reset] for n, (u, reset) in weekly_snapshot().items()}
+    accts = {n: [e[0] * 100, e[1]] for n, e in weekly_snapshot().items()}
     if rate <= 0 or not accts:
         out["note"] = "weekly usage did not rise in the usage history"
         return out
@@ -1174,21 +1193,23 @@ def weekly_outlook(now: float) -> dict:
     return out
 
 
-RATE_RECENT_DAYS, RATE_OLDER_WEIGHT, RATE_MIN_S = 7, 0.25, 3600
+RATE_RECENT_DAYS, RATE_HISTORY_DAYS, RATE_OLDER_WEIGHT, RATE_MIN_S = 7, 14, 0.25, 3600
 
 
 def weekly_stretches(now: float) -> list:
     """One (start ts, seconds, spent rise, available) per pair of consecutive
-    weekly_series points over all of HISTORY plus now. `available` holds when, at the
+    weekly_series points over the last VIEW_DAYS plus now. `available` holds when, at the
     first sample, an enabled account was under both its allowance then and HARD_LIMIT,
     so time when nothing could serve does not understate a rate.
-    The history holds no 5h data: time when every account was 5h-limited still counts."""
-    samples = HISTORY + [{"ts": now, "accounts": weekly_snapshot()}]
+    `available` reads the weekly values only: time when every account was 5h-limited
+    still counts."""
+    samples = view_samples(now)
     points = weekly_series(now)
     return [(a[0], b[0] - a[0], b[3] - a[3],
              any(n in ACCOUNTS and not disabled(n) and u < HARD_LIMIT
                  and u < cap_allowance(n, reset, sample["ts"])
-                 for n, (u, reset) in sample["accounts"].items()))
+                 for n, e in sample["accounts"].items()
+                 for u, reset in [entry_values(e)[:2]]))
             for sample, a, b in zip(samples, points, points[1:])]
 
 
@@ -1738,7 +1759,7 @@ PANEL_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta
  <div class="card tile"><div class="label">Cost-equivalent, 7 d</div><div class="v" id="k-cost">–</div><div class="muted small" id="k-cost-sub"></div></div>
 </section>
 <section class="accounts" id="accounts"></section>
-<section class="card"><h2>Weekly quota, all accounts <span class="muted" style="font-weight:400">summed weekly usage &middot; 14 days + 7.5-day projection</span>
+<section class="card"><h2>Weekly quota, all accounts <span class="muted" style="font-weight:400">summed weekly usage &middot; 31 days + 7.5-day projection</span>
  <span class="legend"><span><span class="key" style="border-color:var(--s1)"></span>Usage</span><span><span class="key" style="border-color:var(--s2)"></span>Limit</span>
  <span><span class="key dash" style="border-color:var(--muted)"></span>Projected</span><span><span class="key band"></span>&#9940; Every account at its limit</span></span>
  <button class="linkbtn" id="tbl">Table</button></h2>
@@ -1881,7 +1902,7 @@ async function refresh(){
   $('k-rate').textContent=wk.rate_per_day!=null?wk.rate_per_day+'%':'–';
   const rc=wk.rate_calc, dm=wk.demand||{};
   $('rate-calc').innerHTML=rc?'<p><b>Burn rate working</b></p>'
-    +`<p>Window: all retained history, ${esc(Math.round(rc.history_h/24*10)/10)} days (up to ${esc(rc.history_days)} kept).</p>`
+    +`<p>Window: the last ${esc(rc.history_days)} days, ${esc(Math.round(rc.history_h/24*10)/10)} days of history measured.</p>`
     +`<p>Last ${esc(rc.recent_days)} days, weight 1: ${esc(rc.recent_h)} h with an account available; usage rose ${esc(rc.recent_rise)}%.</p>`
     +`<p>Older, weight ${esc(rc.older_weight)}: ${esc(rc.older_h)} h; usage rose ${esc(rc.older_rise)}%.</p>`
     +(wk.rate_per_day!=null?`<p>Rate = (${esc(rc.recent_rise)} + ${esc(rc.older_weight)} x ${esc(rc.older_rise)}) / (${esc(rc.recent_h)} + ${esc(rc.older_weight)} x ${esc(rc.older_h)}) h x 24 = ${esc(wk.rate_per_day)}% of a weekly quota per day (inputs rounded).</p>`

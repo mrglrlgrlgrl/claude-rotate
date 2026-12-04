@@ -50,7 +50,7 @@ const context = vm.createContext({URL,URLSearchParams,location:{search:'?key=fak
   const E='&lt;mark data-audit=&quot;marker&quot;&gt;&amp;&#39;&quot;&lt;/mark&gt;', rcalc=()=>elements['rate-calc'].innerHTML;
   assert(panel.includes('popovertarget="rate-calc"') && panel.includes('id="rate-calc" popover'),'the How button or the popover is missing');
   for(const line of ['<p><b>Burn rate working</b></p>',
-    '<p>Window: all retained history, 14 days (up to 14 kept).</p>',
+    '<p>Window: the last 14 days, 14 days of history measured.</p>',
     '<p>Last 7 days, weight 1: 168 h with an account available; usage rose 60%.</p>',
     `<p>Older, weight ${E}: 168 h; usage rose 42%.</p>`,
     `<p>Rate = (60 + ${E} x 42) / (168 + ${E} x 168) h x 24 = 5% of a weekly quota per day (inputs rounded).</p>`,

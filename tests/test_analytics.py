@@ -477,14 +477,84 @@ check("cap_allowance with no extra arguments is unchanged",
       R.cap_allowance("a") == 1.0)
 
 R.HISTORY_PATH = tmp / "usage_history.json"
-R.HISTORY = [{"ts": now - 15 * 86400, "accounts": {"a": [0.1, old_a]}}]
+R.STATE = {"active_account": "a", "events": [], "accounts": {
+    "a": {"util_7d": 0.4, "reset_7d": now + 3 * 86400}}}
+R.HISTORY = [{"ts": now - 366 * 86400, "accounts": {"a": [0.1, old_a]}},
+             {"ts": now - 300 * 86400, "accounts": {"a": [0.2, old_a]}}]
 R.record_history(now)
-check("history sample saved, 15-day-old one dropped",
-      [h["ts"] for h in R.HISTORY] == [round(now)]
+check("history keeps a 300-day-old sample, prunes a 366-day-old one and saves the new one",
+      [h["ts"] for h in R.HISTORY] == [now - 300 * 86400, round(now)]
       and json.loads(R.HISTORY_PATH.read_text()) == R.HISTORY)
 R.record_history(now + 600)
 R.record_history(now + 1801)  # stored ts is rounded
-check("one sample per 30 min", len(R.HISTORY) == 2)
+check("one sample per 30 min", len(R.HISTORY) == 3)
+
+# a sample holds [util_7d, reset_7d, util_5h, reset_5h] per account, reset_5h null when unknown
+R.ACCOUNTS = {"a": {"name": "a"}, "b": {"name": "b"}}
+r5 = now + 2 * H
+R.STATE = {"active_account": "a", "events": [], "accounts": {
+    "a": {"util_7d": 0.4, "reset_7d": now + 3 * 86400, "util_5h": 0.62, "reset_5h": r5},
+    "b": {"util_7d": 0.1, "reset_7d": now + 4 * 86400}}}
+R.HISTORY = []
+R.record_history(now)
+sample = R.HISTORY[0]["accounts"]
+check("a recorded sample holds four values per account, with 5h usage and reset from STATE",
+      sample["a"] == [0.4, now + 3 * 86400, 0.62, r5])
+check("...and a null reset_5h and 0 util_5h where STATE has no 5h window",
+      sample["b"] == [0.1, now + 4 * 86400, 0.0, None]
+      and json.loads(R.HISTORY_PATH.read_text())[0]["accounts"]["b"][3] is None)
+R.STATE["accounts"]["a"]["reset_5h"] = now - 60  # that 5h window has passed: utilization reads 0
+check("a passed 5h window is stored as 0 usage with its reset",
+      R.weekly_snapshot()["a"][2:] == [0.0, now - 60])
+
+# samples written before 5h was stored hold two elements and read as 5h unknown
+check("entry_values pads a two-element entry with an unknown 5h",
+      R.entry_values([0.3, 7]) == (0.3, 7, None, None)
+      and R.entry_values([0.3, 7, 0.5, 9]) == (0.3, 7, 0.5, 9))
+R.ACCOUNTS = {"a": {"name": "a"}, "b": {"name": "b"}}
+R.STATE = {"active_account": "a", "events": [], "accounts": {
+    "a": {"util_7d": 0.30, "reset_7d": new_a}, "b": {"util_7d": 0.30, "reset_7d": rb}}}
+two = [{"ts": now - 30 * H, "accounts": {"a": [0.90, old_a], "b": [0.20, rb]}},
+       {"ts": now - 20 * H, "accounts": {"a": [0.00, old_a], "b": [0.20, rb]}},
+       {"ts": now - 10 * H, "accounts": {"a": [0.10, new_a], "b": [0.30, rb]}}]
+mixed = [two[0], {"ts": two[1]["ts"], "accounts": {"a": [0.00, old_a, 0.7, now + H], "b": [0.20, rb, 0.1, None]}},
+         two[2]]
+R.HISTORY = two
+want_series, want_out = R.weekly_series(now), R.weekly_outlook(now)
+R.HISTORY = mixed
+check("a history mixing two- and four-element entries gives the same weekly_series",
+      R.weekly_series(now) == want_series and [p[1] for p in want_series] == [110, 20, 40, 60])
+got = R.weekly_outlook(now)
+check("...and the same outlook: rate, rate_calc, demand inputs and projection",
+      got == want_out and got["rate_per_day"] == 32.0)
+
+# the chart reads the last 31 days; the burn rate the stretches starting in the last 14
+R.HISTORY = [{"ts": now - 40 * 86400, "accounts": {"a": [0.1, rb, 0, None], "b": [0.1, rb, 0, None]}},
+             {"ts": now - 35 * 86400, "accounts": {"a": [0.2, rb, 0, None], "b": [0.2, rb, 0, None]}},
+             *two]
+check("samples older than 31 days are not in weekly_outlook series",
+      R.weekly_outlook(now)["series"] == want_out["series"]
+      and len(R.weekly_outlook(now)["series"]) == 4)
+R.HISTORY = [{"ts": now - 30 * 86400, "accounts": {"a": [0.1, rb], "b": [0.1, rb]}}, *two]
+check("a sample 30 days old is still in the series",
+      len(R.weekly_outlook(now)["series"]) == 5)
+
+# three samples 16, 22 and 28 days back, at the first sample's values, add no stretch to the rate
+base = [{"ts": now - 30 * H, "accounts": {"a": [0.20, rb], "b": [0.20, rb]}},
+        {"ts": now - 20 * H, "accounts": {"a": [0.30, rb], "b": [0.30, rb]}},
+        {"ts": now - 10 * H, "accounts": {"a": [0.40, rb], "b": [0.40, rb]}}]
+older = [{"ts": now - d * 86400, "accounts": {"a": [0.20, rb], "b": [0.20, rb]}} for d in (28, 22, 16)]
+R.STATE["accounts"] = {"a": {"util_7d": 0.5, "reset_7d": rb}, "b": {"util_7d": 0.5, "reset_7d": rb}}
+R.HISTORY = base
+plain = R.weekly_outlook(now)
+R.HISTORY = older + base
+withold = R.weekly_outlook(now)
+check("the rate fixture measures a rate", plain["rate_per_day"] is not None and plain["rate_per_day"] > 0)
+check("samples older than 14 days leave rate_per_day, demand and rate_calc unchanged",
+      withold["rate_per_day"] == plain["rate_per_day"] and withold["rate_calc"] == plain["rate_calc"]
+      and R.weekly_demand(withold["rate_per_day"]) == R.weekly_demand(plain["rate_per_day"])
+      and withold["rate_calc"]["history_days"] == R.RATE_HISTORY_DAYS == 14)
+check("...while the series now holds them", len(withold["series"]) == len(plain["series"]) + 3)
 
 # an unreadable or invalid history file is ignored with a warning naming it
 for label, content in (("invalid JSON", "{not json"), ("a non-UTF-8 file", b"\xff\xfe\x00")):
