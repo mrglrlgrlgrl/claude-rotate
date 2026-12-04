@@ -1124,6 +1124,16 @@ def weekly_series(now: float) -> list:
     return points
 
 
+def spend_consume_first(spend: float, order: list, room) -> tuple:
+    """Spend `spend` (weighted % of one weekly quota) over the accounts in `order`, the
+    soonest weekly reset first, each up to room(name). Returns ({name: taken}, unmet)."""
+    takes = {}
+    for n in order:
+        takes[n] = max(0.0, min(spend, room(n)))
+        spend -= takes[n]
+    return takes, spend
+
+
 def weekly_outlook(now: float) -> dict:
     """The chart's series plus a PROJECT_DAYS projection: spend the burn rate
     consume-first (soonest weekly reset first); while every enabled account is at
@@ -1189,11 +1199,11 @@ def weekly_outlook(now: float) -> dict:
             if out["eta"] is None:
                 out.update(eta=round(empty), back=round(reset), back_account=nxt)
         else:
-            spend = rate * (end - t)
-            for n in sorted(accts, key=lambda n: accts[n][1]):
-                take = min(spend, weight(n) * (100 - accts[n][0]))
+            takes, _ = spend_consume_first(
+                rate * (end - t), sorted(accts, key=lambda n: accts[n][1]),
+                lambda n: weight(n) * (100 - accts[n][0]))
+            for n, take in takes.items():
                 accts[n][0] += take / weight(n)
-                spend -= take
         proj.append(point(end))
         if end == reset:
             accts[nxt] = [0.0, reset + 7 * 86400]
