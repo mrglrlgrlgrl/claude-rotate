@@ -408,6 +408,18 @@ rate-limit headers:
   the hours at its 5h limit. Samples written before 5h usage was stored carry
   no 5h data, so the 5h column then reads "of K h recorded" for the time it
   covers.
+  Under it, a "Without each account" table shows whether an account pays
+  off. It replays the same 30 days with every enabled account, then with each
+  one removed in turn, and gives per run the hours every account was spent
+  and the share of demand left unserved. Each stretch's demand is its
+  weighted weekly rise (the burn rate for a stretch with no account
+  available), spent consume-first and skipped at an account's weekly limit
+  (the lower of `hard_limit` and its allowance) or its 5h limit. The table
+  gives figures only. Limits: the replay steps through 30-min samples, so a
+  burst shorter than one is not seen; an account's 5h limit is modelled from
+  the ratio of its 5h to weekly rises where both were recorded, and an
+  account without that data is named and modelled on weekly quota only. While
+  there is no burn rate the panel shows the note alone.
 - **Devices**: every registered device (online status, last seen, last model)
   and every removed device that still has history, with usage over 24 h, 7 d,
   30 d and all time plus a 30-day cost trend. 7 d and 30 d are calendar days,

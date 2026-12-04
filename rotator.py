@@ -2025,8 +2025,17 @@ function monthLine(m){
   const win=m.days*24, rows=Object.entries(m.accounts||{}).map(([n,a])=>`<tr><td>${esc(n)}</td><td>${esc(a.spent_pct)}%</td><td>${esc(a.limited_7d_h)} h</td><td>${esc(a.limited_5h_h)} h${a.known_5h_h+0.1<win?` of ${esc(a.known_5h_h)} h recorded`:''}</td></tr>`).join('');
   return `<div class="sentence">Last ${esc(m.days)} days: used ${esc(m.spent_pct)}% of ${esc(m.capacity_pct)}% weekly quota available; every account spent for ${esc(m.all_spent_h)} h.</div>`
     +(rows?`<table><tr><th>Account</th><th>Used</th><th>At weekly limit</th><th>At 5h limit</th></tr>${rows}</table>`:'')}
+function withoutLine(w){
+  if(!w) return '';
+  if(!w.baseline) return w.note?`<div class="sentence">${esc(w.note)}</div>`:'';
+  const row=(n,a)=>`<tr><td>${n}</td><td>${esc(a.all_spent_h)} h</td><td>${esc(a.unserved_pct)}%</td></tr>`,
+    rows=row('All accounts',w.baseline)+Object.entries(w.accounts||{}).map(([n,a])=>row('Without '+esc(n),a)).join(''),
+    no5=(w.no_5h||[]).map(esc).join(', ');
+  return `<div class="sentence">Without each account: the last ${esc(w.days)} days replayed with one account removed.</div>`
+    +`<table><tr><th>Accounts</th><th>Every account spent</th><th>Demand unserved</th></tr>${rows}</table>`
+    +`<div class="sentence muted">A model, not a measurement: it steps through 30-min samples, so a burst shorter than one is not seen, and it models each account's 5h limit from the ratio of its 5h to weekly rises it recorded.${no5?` ${no5} ${w.no_5h.length===1?'has':'have'} too little 5h data and ${w.no_5h.length===1?'is':'are'} modelled on weekly quota only.`:''}</div>`}
 function sentence(p,now){
-  return sentence1(p,now)+demandLine(p.demand)+monthLine(p.month)}
+  return sentence1(p,now)+demandLine(p.demand)+monthLine(p.month)+withoutLine(p.without)}
 function sentence1(p,now){
   const rate=p.rate_per_day==null?'':`At the current rate (${p.rate_per_day}% of a weekly quota per day), `;
   if(p.eta) return `<div class="sentence">${rate}every account ${p.eta<=now+60?'is at 100% now':'is spent at <b>'+esc(when(p.eta))+'</b>'}; quota returns at ${esc(when(p.back))} when ${esc(p.back_account)} resets.</div>`;

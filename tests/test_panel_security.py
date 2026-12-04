@@ -87,6 +87,20 @@ const context = vm.createContext({URL,URLSearchParams,location:{search:'?key=fak
   await vm.runInContext('refresh()',context,{timeout:1000});
   assert(monthHtml().includes('Last 30 days: used') && !monthHtml().includes('<th>Account</th>'),'no accounts must show the sentence only');
   delete status.weekly.month;
+  assert(!monthHtml().includes('Without each account') && !monthHtml().includes('Demand unserved'),'an absent weekly.without must render nothing');
+  status.weekly.without={note:value};
+  await vm.runInContext('refresh()',context,{timeout:1000});
+  assert(monthHtml().includes(`<div class="sentence">${E}</div>`) && !monthHtml().includes('Demand unserved') && !monthHtml().includes('<mark'),'a note-only weekly.without must show the escaped note and no table');
+  status.weekly.without={baseline:{all_spent_h:12.5,unserved_pct:3.2},accounts:{[value]:{all_spent_h:40,unserved_pct:21.4},b:{all_spent_h:20,unserved_pct:9}},days:30,no_5h:[value,'b']};
+  await vm.runInContext('refresh()',context,{timeout:1000});
+  const wo=monthHtml(), base=wo.indexOf('<td>All accounts</td><td>12.5 h</td><td>3.2%</td>');
+  assert(base>0 && wo.indexOf(`<td>Without ${E}</td><td>40 h</td><td>21.4%</td>`)>base && wo.indexOf('<td>Without b</td><td>20 h</td><td>9%</td>')>base,'the baseline row must come first, then each account with escaped names');
+  assert(wo.includes('<th>Every account spent</th><th>Demand unserved</th>') && wo.includes('the last 30 days replayed'),'the table header or caption is missing');
+  assert(wo.includes(`${E}, b have too little 5h data and are modelled on weekly quota only.`) && !wo.includes('<mark'),'the no_5h names must be escaped in the limits sentence');
+  status.weekly.without.no_5h=[];
+  await vm.runInContext('refresh()',context,{timeout:1000});
+  assert(!monthHtml().includes('too little 5h data') && monthHtml().includes('30-min samples'),'no no_5h names must drop that clause only');
+  delete status.weekly.without;
   for(const id of ['pills','accounts','weekly','alerts','devices','models','by-account','events','model-pie','account-pie','ver','model-since']){
     assert(!elements[id].innerHTML.includes('<mark'),id+' contains raw markup');
     assert(elements[id].innerHTML.includes('&lt;mark'),id+' lost escaped text');
