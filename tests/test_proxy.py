@@ -738,4 +738,116 @@ for label, hdrs, want in (("retry-after: soon", {"retry-after": "soon"}, 15),
     check(f"burst 429 with {label}: verdict burst, paced {want} s",
           verdict == "burst" and abs(pace_until - (t0 + want)) < 1)
 
+# --- 13. Claude stream relay: broken streams ----------------------------------
+# httpx's ASGITransport hides an unfinished response, so drive the app directly.
+class BreakingBody(ChunkedBody):
+    """Yields its chunks, then raises `error` or, with `hold`, waits for the client."""
+    def __init__(self, *chunks, error=None, hold=False):
+        super().__init__(*chunks)
+        self.error, self.hold, self.closed = error, hold, False
+
+    async def __aiter__(self):
+        async for c in super().__aiter__():
+            yield c
+        if self.error:
+            raise self.error
+        if self.hold:
+            await asyncio.Event().wait()
+
+    async def aclose(self):
+        self.closed = True
+
+
+def stream_asgi(stream, leave_after=None):
+    """POST a streaming /v1/messages to R.app; return (raised, sent messages)."""
+    sent, out = [], {}
+    use_upstream(lambda req: httpx.Response(
+        200, stream=stream, headers={**unified(), "content-type": "text/event-stream"}))
+
+    async def _go():
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                 "method": "POST", "scheme": "http", "path": "/v1/messages",
+                 "raw_path": b"/v1/messages", "query_string": b"",
+                 "headers": [(b"authorization", b"Bearer devkey-1")],
+                 "server": ("proxy", 80), "client": ("127.0.0.1", 1)}
+        pending = [{"type": "http.request", "body": b'{"model": "claude-opus-5", "stream": true}',
+                    "more_body": False}]
+        gone = asyncio.Event()
+
+        async def receive():
+            if pending:
+                return pending.pop(0)
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(msg):
+            sent.append(msg)
+            if leave_after and leave_after in b"".join(m.get("body", b"") for m in sent):
+                gone.set()
+
+        try:
+            await asyncio.wait_for(R.app(scope, receive, send), 10)
+        except Exception as exc:
+            out["raised"] = exc
+    asyncio.run(_go())
+    return out.get("raised"), sent
+
+
+START = ('event: message_start\n'
+         'data: {"type": "message_start", "message": {"usage": {"input_tokens": 30, "output_tokens": 1}}}\n\n'
+         'event: content_block_delta\n'
+         'data: {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "hi"}}\n\n').encode()
+STOP = b'event: message_stop\ndata: {"type": "message_stop"}\n\n'
+
+fresh_state()
+body = BreakingBody(START, error=httpx.ReadError("connection reset"))
+raised, sent = stream_asgi(body)
+parts = [m for m in sent if m["type"] == "http.response.body"]
+rec = audit_recs()[-1]
+check("a Claude stream the upstream breaks off: the app does not raise", raised is None)
+check("...every body message is unfinished and the client got the bytes before the error",
+      parts and all(m.get("more_body") for m in parts)
+      and b"".join(m["body"] for m in parts) == START)
+check("...one record: interrupted by the upstream error, status 200, usage so far, upstream closed",
+      len(audit_recs()) == 1 and rec["interrupted"] == "upstream ReadError" and rec["status"] == 200
+      and rec["usage"]["input_tokens"] == 30 and rec["usage"]["output_tokens"] == 1 and body.closed)
+
+fresh_state()
+body = BreakingBody(START, STOP, error=httpx.ReadError("connection reset"))
+raised, sent = stream_asgi(body)
+check("an upstream error after message_stop ends the answer cleanly",
+      raised is None and sent[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
+      and "interrupted" not in audit_recs()[-1] and body.closed)
+
+fresh_state()
+body = BreakingBody(START, hold=True)
+raised, sent = stream_asgi(body, leave_after=b"message_start")
+check("a client that leaves a Claude stream midway is audited as interrupted by the client",
+      raised is None and audit_recs()[-1].get("interrupted") == "client" and body.closed)
+
+fresh_state()
+body = BreakingBody(START, STOP, hold=True)
+raised, sent = stream_asgi(body, leave_after=b"message_stop")
+check("a client that leaves after message_stop is not interrupted",
+      raised is None and "interrupted" not in audit_recs()[-1] and body.closed)
+
+end = R.SseEnd()
+end.feed('event: message_stop\r\ndata: {"type": "message_stop"}\r\n')
+check("SseEnd: a terminal event is not ended before its blank line", not end.ended)
+end.feed("\r\n")
+check("SseEnd: CRLF lines, ended at the blank line after the terminal event", end.ended)
+for label, text in (("delta text saying error",
+                     'data: {"type": "content_block_delta", "delta": {"text": "error"}}\n\n'),
+                    ("delta text saying message_stop",
+                     'event: content_block_delta\ndata: {"type": "content_block_delta", '
+                     '"delta": {"text": "message_stop"}}\n\n'),
+                    ("a non-JSON data line", 'data: message_stop\n\n')):
+    end = R.SseEnd()
+    end.feed(text)
+    check(f"SseEnd: {label} does not end the stream", not end.ended)
+end = R.SseEnd()
+end.feed('data: {"type": "error", "error": {}}\n\n')
+check("SseEnd: an error event in a data line ends the stream at its blank line", end.ended)
+
+
 print(f"\nall {PASS} checks passed")

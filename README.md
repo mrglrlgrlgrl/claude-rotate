@@ -460,6 +460,9 @@ auth. Audit trail: `logs/audit.jsonl`, one JSON record per request, with a
 `X-Claude-Code-Session-Id`, else the `session_id` inside `metadata.user_id`; cut
 to 128 characters, `null` when the client sends none). It is for the log only:
 the panel and the JSON endpoints never show it.
+A stream that ends early carries `interrupted`: `upstream <ErrorName>` when the
+upstream broke it off (the client then sees the connection break), or `client`
+when the client left first. A stream cut after its terminal event is not marked.
 
 ## OpenAI-compatible endpoint
 
@@ -1063,6 +1066,7 @@ those taken from other forks.
 - clement-z: Let tailnet users open the panel without a device key via `panel_tailnet` (loopback bind only) ([de813a1](https://github.com/clement-z/claude-rotate/commit/de813a1)).
 - clement-z: Managed installer/uninstaller (`install.sh`, `uninstall.sh`) and `claude-rotate-admin` for local account/device administration ([fbf026f](https://github.com/clement-z/claude-rotate/commit/fbf026f)).
 - clement-z: `OPERATIONS.md` documenting routine service operations ([d5c4d6b](https://github.com/clement-z/claude-rotate/commit/d5c4d6b)).
+- clement-z: A Claude stream the upstream breaks off reaches the client broken and is audited as `interrupted`, with no false interruption after its terminal event ([c788dfa](https://github.com/clement-z/claude-rotate/commit/c788dfa), [e79b040](https://github.com/clement-z/claude-rotate/commit/e79b040), [a534272](https://github.com/clement-z/claude-rotate/commit/a534272)).
 
 **Usage tracking**
 

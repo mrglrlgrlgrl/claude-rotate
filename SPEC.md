@@ -63,7 +63,9 @@ true when you change `rotator.py`.
    undocumented, so re-verify them after Anthropic API changes.
 4. **SSE usage capture.** The proxy parses `data:` lines that contain `"usage"`
    while it streams chunks through untouched. It writes the audit record in
-   the stream's `finally` block.
+   the stream's `finally` block. A stream the upstream breaks off reaches the
+   client broken, and one that ends before its terminal event is audited as
+   `interrupted` (`upstream <ErrorName>` or `client`).
 
 ## 5. Testing strategy
 

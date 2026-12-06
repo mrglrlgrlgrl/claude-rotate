@@ -389,6 +389,29 @@ class RequestAdmission:
 
 app.add_middleware(RequestAdmission, limit=MAX_CONCURRENT_REQUESTS)
 app.add_middleware(PrivateResponseHeaders)
+
+
+class StreamBroken(Exception):
+    """An upstream stream broke off after the response headers went out."""
+
+
+class QuietBreaks:
+    """A broken stream must reach the client as a broken connection, so the response
+    is left unfinished; Uvicorn then closes the connection and logs one line
+    ("ASGI callable returned without completing response") instead of a traceback.
+    The audit record already names the upstream error."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await self.app(scope, receive, send)
+        except StreamBroken:
+            pass
+
+
+app.add_middleware(QuietBreaks)
 STORAGE_ERRORS: dict = {}
 
 
@@ -1407,6 +1430,32 @@ def usage_from_sse(text: str, sink: dict) -> None:
                           "cache_read_input_tokens", "cache_creation_input_tokens"):
                     if usage.get(k):
                         sink[k] = max(sink.get(k, 0), usage[k])
+
+
+SSE_TERMINAL = {"message_stop", "error"}
+
+
+class SseEnd:
+    """Whether an SSE stream has passed its terminal event. Fed newline-complete text.
+    `ended` turns true at the blank line that closes a terminal event, so a client that
+    hangs up after it, or an upstream error after it, has not cut the answer short."""
+
+    def __init__(self):
+        self.terminal = self.ended = False
+
+    def feed(self, text: str) -> None:
+        for line in text.replace("\r", "").removesuffix("\n").split("\n"):
+            if not line:
+                self.ended, self.terminal = self.ended or self.terminal, False
+            elif line.startswith("event:"):
+                self.terminal = self.terminal or line[6:].strip() in SSE_TERMINAL
+            elif line.startswith("data:") and any(name in line for name in SSE_TERMINAL):
+                try:
+                    obj = json.loads(line[5:].strip())
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(obj, dict) and obj.get("type") in SSE_TERMINAL:
+                    self.terminal = True
 
 
 def summarize_usage(usage: dict | None) -> dict | None:
@@ -2452,16 +2501,27 @@ async def proxy(request: Request, path: str):
 
         async def relay():
             pending = b""  # tail of the stream after its last newline
+            tracker = SseEnd()
+            done = ended = False
             try:
                 async for chunk in upstream.aiter_bytes():
                     pending += chunk
                     cut = pending.rfind(b"\n") + 1
                     if cut:
-                        usage_from_sse(pending[:cut].decode("utf-8", errors="replace"),
-                                       usage_acc)
+                        text = pending[:cut].decode("utf-8", errors="replace")
+                        usage_from_sse(text, usage_acc)
+                        tracker.feed(text)
                         pending = pending[cut:]
                     yield chunk
+                    ended = tracker.ended  # set only once the client has been handed it
+                done = True
+            except httpx.HTTPError as exc:
+                if not ended:  # headers are out: the client must see the stream break
+                    rec["interrupted"] = f"upstream {type(exc).__name__}"
+                    raise StreamBroken() from exc
             finally:
+                if not done and not ended and "interrupted" not in rec:
+                    rec["interrupted"] = "client"
                 await upstream.aclose()
                 if pending:
                     usage_from_sse(pending.decode("utf-8", errors="replace"), usage_acc)
