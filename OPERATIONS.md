@@ -71,7 +71,8 @@ df -h /var/lib/claude-rotate /var/log/claude-rotate
 Shipped defaults: memory pressure threshold 384 MiB, memory ceiling 512 MiB,
 swap allowance 128 MiB, eight active proxy requests, 4 MiB request bodies and
 8 MiB buffered responses. SSE responses remain streamed. Overload returns 503;
-oversized bodies return 413 and oversized buffered responses return 502.
+oversized bodies return 413, before the body is read when its Content-Length
+is over the limit, and oversized buffered responses return 502.
 
 The audit log rotates at 8 MiB with four backups. The statistics cache retains
 at most 10,000 records and 8 MiB of encoded record data; Python object overhead

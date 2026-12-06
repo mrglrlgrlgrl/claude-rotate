@@ -956,7 +956,8 @@ These limits follow the same spirit as the [comparison](#comparison-with-similar
   credentials out of shared command histories and URL logs.
 - **Compatibility.** OpenAI `max_tokens` / `max_completion_tokens` must be positive
   JSON integers; numeric strings and floats are no longer coerced. The Debian
-  profile rejects bodies above 4 MiB (413), buffered upstream responses above
+  profile rejects bodies above 4 MiB (413, before reading when the Content-Length
+  is over the limit), buffered upstream responses above
   8 MiB (502), and excess active proxy requests (503 with `Retry-After`). Streams
   remain streaming and consume a request slot until they finish or disconnect.
 
@@ -1066,6 +1067,7 @@ those taken from other forks.
 - clement-z: Let tailnet users open the panel without a device key via `panel_tailnet` (loopback bind only) ([de813a1](https://github.com/clement-z/claude-rotate/commit/de813a1)).
 - clement-z: Managed installer/uninstaller (`install.sh`, `uninstall.sh`) and `claude-rotate-admin` for local account/device administration ([fbf026f](https://github.com/clement-z/claude-rotate/commit/fbf026f)).
 - clement-z: `OPERATIONS.md` documenting routine service operations ([d5c4d6b](https://github.com/clement-z/claude-rotate/commit/d5c4d6b)).
+- clement-z: Refuse a request whose declared Content-Length is over `max_request_bytes` with 413 before reading its body ([267a6b5](https://github.com/clement-z/claude-rotate/commit/267a6b5), `declared_body` only).
 - clement-z: A Claude stream the upstream breaks off reaches the client broken and is audited as `interrupted`, with no false interruption after its terminal event ([c788dfa](https://github.com/clement-z/claude-rotate/commit/c788dfa), [e79b040](https://github.com/clement-z/claude-rotate/commit/e79b040), [a534272](https://github.com/clement-z/claude-rotate/commit/a534272)).
 
 **Usage tracking**

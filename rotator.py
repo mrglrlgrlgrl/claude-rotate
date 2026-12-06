@@ -1548,8 +1548,27 @@ def device_from_request(request: Request) -> str | None:
     return DEVICE_BY_KEY.get(key)
 
 
+def declared_body(scope) -> int | None:
+    """A request's Content-Length, 0 without a body, None when its length is undeclared
+    (chunked) or unreadable."""
+    length, chunked = 0, False
+    for name, value in scope.get("headers", ()):
+        if name == b"content-length":
+            try:
+                length = int(value)
+            except ValueError:
+                return None
+        elif name == b"transfer-encoding":
+            chunked = True
+    return None if chunked else length
+
+
 async def bounded_body(request: Request) -> bytes:
-    """Bound actual bytes, including bodies without a Content-Length header."""
+    """Bound actual bytes, including bodies without a Content-Length header. A declared
+    length over the limit is refused before any of the body is read."""
+    declared = declared_body(request.scope)
+    if declared is not None and declared > MAX_REQUEST_BYTES:
+        raise HTTPException(status_code=413, detail="request body too large")
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > MAX_REQUEST_BYTES:

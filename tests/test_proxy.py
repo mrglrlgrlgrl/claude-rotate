@@ -850,4 +850,56 @@ end.feed('data: {"type": "error", "error": {}}\n\n')
 check("SseEnd: an error event in a data line ends the stream at its blank line", end.ended)
 
 
+# --- 14. a declared body over the limit is refused before it is read ---------
+def sized_asgi(headers, body_chunks):
+    """POST /v1/messages with raw headers; return (status, receive calls, upstream calls)."""
+    sent, reads, reached = [], [], []
+    use_upstream(lambda req: reached.append(1) or httpx.Response(
+        200, json={"usage": {"input_tokens": 1, "output_tokens": 1}}, headers=unified()))
+
+    async def _go():
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                 "method": "POST", "scheme": "http", "path": "/v1/messages",
+                 "raw_path": b"/v1/messages", "query_string": b"",
+                 "headers": [(b"authorization", b"Bearer devkey-1")] + headers,
+                 "server": ("proxy", 80), "client": ("127.0.0.1", 1)}
+        pending = [{"type": "http.request", "body": c, "more_body": i < len(body_chunks) - 1}
+                   for i, c in enumerate(body_chunks)]
+
+        async def receive():
+            reads.append(1)
+            if pending:
+                return pending.pop(0)
+            await asyncio.Event().wait()
+
+        async def send(msg):
+            sent.append(msg)
+
+        await R.app(scope, receive, send)
+    asyncio.run(_go())
+    return next(m["status"] for m in sent if m["type"] == "http.response.start"), len(reads), len(reached)
+
+
+fresh_state()
+real_limit = R.MAX_REQUEST_BYTES
+R.MAX_REQUEST_BYTES = 16
+try:
+    status, reads, reached = sized_asgi([(b"content-length", b"17")], [b"x" * 17])
+    check("a declared length over the limit: 413, no body read, no upstream call",
+          status == 413 and reads == 0 and reached == 0)
+    status, reads, reached = sized_asgi([(b"transfer-encoding", b"chunked")], [b"x" * 10, b"y" * 10])
+    check("an undeclared (chunked) body over the limit still gets 413, read as it arrives",
+          status == 413 and reads >= 1 and reached == 0)
+    body16 = b'{"model":"m",   }'[:16]
+    status, reads, reached = sized_asgi([(b"content-length", b"16")], [body16])
+    check("a body exactly at the limit is relayed", status == 200 and reached == 1)
+finally:
+    R.MAX_REQUEST_BYTES = real_limit
+
+for label, hdrs, want in (("no header", [], 0),
+                          ("a valid Content-Length", [(b"content-length", b"123")], 123),
+                          ("transfer-encoding: chunked", [(b"transfer-encoding", b"chunked")], None),
+                          ("a non-integer Content-Length", [(b"content-length", b"abc")], None)):
+    check(f"declared_body: {label}", R.declared_body({"headers": hdrs}) == want)
+
 print(f"\nall {PASS} checks passed")
