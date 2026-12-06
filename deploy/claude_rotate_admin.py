@@ -737,6 +737,17 @@ def store_token(args, token: str) -> int:
         return activate(cfg, restart=not args.no_restart, what=what)
 
 
+def duration_s(value) -> float | None:
+    """Seconds in a duration string, an optionally negative decimal number and
+    one unit m, h or d ("13.5h", "-24h"), or None when it does not parse or the
+    seconds are not finite. The proxy's rotator.duration_s has the same grammar."""
+    m = re.fullmatch(r"(-?\d+(?:\.\d+)?)([mhd])", value) if isinstance(value, str) else None
+    if not m:
+        return None
+    seconds = float(m[1]) * {"m": 60, "h": 3600, "d": 86400}[m[2]]
+    return seconds if math.isfinite(seconds) else None
+
+
 def parse_number(text: str):
     """An int when the text is one, else a float; None when it is neither or not finite."""
     for kind in (int, float):
@@ -779,16 +790,17 @@ def set_account_changes(args) -> dict:
     if args.no_weekly_pacing:
         changes["weekly_pacing"] = None
     if args.pace_lookahead is not None:
-        if not re.fullmatch(r"\d+[mhd]", args.pace_lookahead):
-            raise Refused(f"account '{name}': pace_lookahead must be an integer and "
-                          "one unit m, h or d, for example \"12h\"")
+        if duration_s(args.pace_lookahead) is None:
+            raise Refused(f"account '{name}': pace_lookahead must be a number and "
+                          "one unit m, h or d, for example \"12h\" or \"-1.5d\"")
         changes["pace_lookahead"] = args.pace_lookahead
     if args.no_pace_lookahead:
         changes["pace_lookahead"] = None
     if args.final_window is not None:
-        if not re.fullmatch(r"\d+[mhd]", args.final_window):
-            raise Refused(f"account '{name}': final_window must be an integer and "
-                          "one unit m, h or d, for example \"12h\"")
+        window = duration_s(args.final_window)
+        if window is None or window < 0:
+            raise Refused(f"account '{name}': final_window must be a number >= 0 and "
+                          "one unit m, h or d, for example \"13.5h\"")
         changes["final_window"] = args.final_window
     if args.no_final_window:
         changes["final_window"] = None
@@ -801,7 +813,7 @@ def check_final_window(name: str, acct: dict, changes: dict):
     if "final_window" not in changes and "weekly_pacing" not in changes:
         return
     window = acct.get("final_window")
-    if isinstance(window, str) and re.fullmatch(r"\d+[mhd]", window) and int(window[:-1]) and not acct.get("weekly_pacing"):
+    if (duration_s(window) or 0) > 0 and not acct.get("weekly_pacing"):
         raise Refused(f"account '{name}': final_window needs weekly_pacing: true; "
                       "nothing changed")
 
@@ -1349,13 +1361,13 @@ def menu_set_account(name: str):
             raise Refused("weekly pacing must be on or off; nothing changed")
         changes["weekly_pacing" if value == "on" else "no_weekly_pacing"] = True
     elif label == "pace lookahead":
-        value = ask("pace lookahead (an integer and one unit m, h or d, or none): ")
+        value = ask("pace lookahead (a number and one unit m, h or d, or none): ")
         if value == "none":
             changes["no_pace_lookahead"] = True
         else:
             changes["pace_lookahead"] = value
     elif label == "final window":
-        value = ask("final window (an integer and one unit m, h or d, or none): ")
+        value = ask("final window (a number and one unit m, h or d, or none): ")
         if value == "none":
             changes["no_final_window"] = True
         else:
@@ -1479,11 +1491,12 @@ def build_parser():
     g.add_argument("--weekly-pacing", action="store_true", help="set weekly_pacing: true")
     g.add_argument("--no-weekly-pacing", action="store_true", help="remove weekly_pacing")
     g = p.add_mutually_exclusive_group()
-    g.add_argument("--pace-lookahead", metavar="D", help="an integer and one unit m, h or d, for example 12h")
+    g.add_argument("--pace-lookahead", metavar="D", help="a number and one unit m, h or d, for example 12h or 13.5h; "
+                   "write a negative value as --pace-lookahead=-24h")
     g.add_argument("--no-pace-lookahead", action="store_true", help="remove pace_lookahead")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--final-window", metavar="D",
-                   help="an integer and one unit m, h or d, for example 12h; needs weekly_pacing")
+                   help="a number >= 0 and one unit m, h or d, for example 13.5h; needs weekly_pacing")
     g.add_argument("--no-final-window", action="store_true", help="remove final_window")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--private-to", metavar="DEVICE[,DEVICE...]", type=lambda v: v.split(","),

@@ -100,11 +100,15 @@ class PrivateResponseHeaders:
         await self.app(scope, receive, send_private if scope["type"] == "http" else send)
 
 
-def duration_s(value) -> int | None:
-    """Seconds in a duration string, an integer and one unit m, h or d ("12h"),
-    or None when it does not parse."""
-    m = re.fullmatch(r"(\d+)([mhd])", value) if isinstance(value, str) else None
-    return int(m[1]) * {"m": 60, "h": 3600, "d": 86400}[m[2]] if m else None
+def duration_s(value) -> float | None:
+    """Seconds in a duration string, an optionally negative decimal number and
+    one unit m, h or d ("12h", "13.5h", "-24h"), or None when it does not parse
+    or the seconds are not finite."""
+    m = re.fullmatch(r"(-?\d+(?:\.\d+)?)([mhd])", value) if isinstance(value, str) else None
+    if not m:
+        return None
+    seconds = float(m[1]) * {"m": 60, "h": 3600, "d": 86400}[m[2]]
+    return seconds if math.isfinite(seconds) else None
 
 
 class ConfigError(Exception):
@@ -144,12 +148,12 @@ def load_config() -> tuple[dict, tuple]:
         if "cap_lookahead" in acct:
             raise ConfigError(f"account '{acct['name']}': cap_lookahead is renamed pace_lookahead: rename the key in config.json")
         if "pace_lookahead" in acct and duration_s(acct["pace_lookahead"]) is None:
-            raise ConfigError(f"account '{acct['name']}': pace_lookahead must be an integer and "
-                             "one unit m, h or d, for example \"12h\"")
+            raise ConfigError(f"account '{acct['name']}': pace_lookahead must be a number and "
+                             "one unit m, h or d, for example \"12h\" or \"-1.5d\"")
         fw = duration_s(acct.get("final_window")) if "final_window" in acct else 0
-        if fw is None:
-            raise ConfigError(f"account '{acct['name']}': final_window must be an integer and "
-                             "one unit m, h or d, for example \"12h\"")
+        if fw is None or fw < 0:
+            raise ConfigError(f"account '{acct['name']}': final_window must be a number >= 0 and "
+                             "one unit m, h or d, for example \"13.5h\"")
         if fw and acct.get("weekly_pacing") is not True:
             raise ConfigError(f"account '{acct['name']}': final_window needs weekly_pacing: true")
         path = token_path(acct)
@@ -239,7 +243,7 @@ def settings(cfg: dict) -> dict:
         raise ConfigError("cap_lookahead is renamed pace_lookahead: rename the key in config.json")
     pace_lookahead = duration_s(cfg.get("pace_lookahead", "12h"))
     if pace_lookahead is None:
-        raise ConfigError("pace_lookahead must be an integer and one unit m, h or d, for example \"12h\"")
+        raise ConfigError("pace_lookahead must be a number and one unit m, h or d, for example \"12h\" or \"-1.5d\"")
     model = cfg.get("refresh_idle_model", "claude-haiku-4-5")
     if not isinstance(model, str) or not model.strip():
         raise ConfigError("refresh_idle_model must be a nonempty model name string")
@@ -513,7 +517,9 @@ def pace_lookahead_s(name: str) -> float:
     """Pacing lookahead in seconds: the account's pace_lookahead, where "0m"
     means none, else the top-level one when the account sets none."""
     own = duration_s(ACCOUNTS[name].get("pace_lookahead"))
-    return max(PACE_LOOKAHEAD_S if own is None else own, final_window_s(name))
+    base = PACE_LOOKAHEAD_S if own is None else own
+    window = final_window_s(name)
+    return max(base, window) if window else base
 
 
 def final_window_s(name: str) -> int:

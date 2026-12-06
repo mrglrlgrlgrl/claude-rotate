@@ -126,20 +126,20 @@ def test_account_weekly_pacing_must_be_a_boolean():
 
 def test_account_pace_lookahead_must_parse():
     devices = {"laptop": "dev-laptop-a1b2c3"}
-    for value in ("12", "1.5h", "12x", "", 12, None):
+    for value in ("12", "13h30m", "+1h", ".5h", "12x", "", 12, None):
         try:
             _load_with({"accounts": [dict(ACCT[0], pace_lookahead=value)], "devices": devices})
             raise AssertionError(f"pace_lookahead {value!r} must refuse startup")
         except R.ConfigError as error:
             assert "account 'a'" in str(error) and "pace_lookahead" in str(error), str(error)
-    for value in ("30m", "12h", "2d"):
+    for value in ("30m", "12h", "2d", "1.5h", "12.5h", "-24h", "-1d", "-90m", "-0h"):
         _load_with({"accounts": [dict(ACCT[0], pace_lookahead=value)], "devices": devices})
 
 
 def test_account_final_window_must_parse_and_needs_weekly_pacing():
     devices = {"laptop": "dev-laptop-a1b2c3"}
     paced = dict(ACCT[0], weekly_pacing=True)
-    for value in ("-12h", "12", 12, "1.5h", "", None):
+    for value in ("-12h", "-0.5h", "12", 12, "13h30m", "", None):
         try:
             _load_with({"accounts": [dict(paced, final_window=value)], "devices": devices})
             raise AssertionError(f"final_window {value!r} must refuse startup")
@@ -151,7 +151,7 @@ def test_account_final_window_must_parse_and_needs_weekly_pacing():
             raise AssertionError("final_window without weekly_pacing must refuse startup")
         except R.ConfigError as error:
             assert str(error) == "account 'a': final_window needs weekly_pacing: true", str(error)
-    for value in ("12h", "30m", "2d"):
+    for value in ("12h", "30m", "2d", "1.5h", "13.5h", "-0h"):
         _load_with({"accounts": [dict(paced, final_window=value)], "devices": devices})
     _load_with({"accounts": [dict(paced, final_window="12h", pace_lookahead="2d")], "devices": devices})
     for zero in ("0m", "0h", "0d"):
@@ -233,10 +233,11 @@ def test_refresh_idle_model_defaults_configures_and_must_be_a_nonempty_string():
 def test_top_level_pace_lookahead_defaults_to_12h_and_must_parse():
     show = "import rotator; print(rotator.PACE_LOOKAHEAD_S)"
     for cfg, seconds in (({}, 43200), ({"pace_lookahead": "2d"}, 172800),
-                         ({"pace_lookahead": "30m"}, 1800)):
+                         ({"pace_lookahead": "30m"}, 1800), ({"pace_lookahead": "-24h"}, -86400),
+                         ({"pace_lookahead": "12.5h"}, 45000)):
         child = _import_with(cfg, show)
-        assert child.returncode == 0 and child.stdout.strip() == str(seconds), (cfg, child.stderr)
-    for bad in ("bogus", "12", 12, None):
+        assert child.returncode == 0 and float(child.stdout) == seconds, (cfg, child.stderr)
+    for bad in ("bogus", "12", 12, None, "13h30m"):
         child = _import_with({"pace_lookahead": bad})
         assert child.returncode != 0 and "pace_lookahead" in child.stderr, (bad, child.stderr)
 

@@ -1325,7 +1325,7 @@ def test_set_account(f):
     for flags, message in ((("sa", "--weight", "0"), "weight must be a number > 0"),
                            (("sa", "--weight", "nan"), "weight must be a number > 0"),
                            (("sa", "--weekly-cap", "1.5"), "weekly_cap must be a number from 0 to 1"),
-                           (("sa", "--pace-lookahead", "12x"), "pace_lookahead must be an integer and one unit"),
+                           (("sa", "--pace-lookahead", "12x"), "pace_lookahead must be a number and one unit"),
                            (("sa", "--priority", "x"), "priority must be an integer"),
                            (("ghost", "--disable"), "does not exist"),
                            (("sa", "--private-to", "ghost"), "not registered"),
@@ -1374,9 +1374,10 @@ def test_set_account(f):
     assert "final_window" not in set_ok("--no-final-window")
     assert acct()["weekly_pacing"] is True
     before = f.config.read_bytes()
-    for flags, message in ((("--final-window=-12h",), "final_window must be an integer and one unit"),
-                           (("--final-window", "12"), "final_window must be an integer and one unit"),
-                           (("--final-window", "12x"), "final_window must be an integer and one unit")):
+    for flags, message in ((("--final-window=-12h",), "final_window must be a number >= 0 and one unit"),
+                           (("--final-window", "13h30m"), "final_window must be a number >= 0 and one unit"),
+                           (("--final-window", "12"), "final_window must be a number >= 0 and one unit"),
+                           (("--final-window", "12x"), "final_window must be a number >= 0 and one unit")):
         r = f.run("set-account", "sa", *flags, "--no-restart")
         assert r.returncode == 1 and message in r.stderr, (flags, r)
         assert f.config.read_bytes() == before, flags
@@ -1401,6 +1402,18 @@ def test_set_account(f):
     set_ok("--weekly-pacing")
     assert set_ok("--no-weekly-pacing")["final_window"] == "0m"
     set_ok("--no-final-window")
+    # Decimal and negative values are stored as written; a decimal window still needs weekly_pacing.
+    assert set_ok("--pace-lookahead=-24h")["pace_lookahead"] == "-24h"
+    set_ok("--weekly-pacing")
+    assert set_ok("--final-window", "13.5h")["final_window"] == "13.5h"
+    before = f.config.read_bytes()
+    r = f.run("set-account", "sa", "--no-weekly-pacing", "--no-restart")
+    assert r.returncode == 1 and "final_window needs weekly_pacing: true" in r.stderr, r
+    assert f.config.read_bytes() == before
+    set_ok("--final-window", "12.5h")
+    r = f.run("set-account", "sa", "--no-weekly-pacing", "--no-restart")
+    assert r.returncode == 1 and "final_window needs weekly_pacing: true" in r.stderr, r
+    set_ok("--no-final-window", "--no-weekly-pacing", "--no-pace-lookahead")
     # It coexists with pace_lookahead in both directions.
     set_ok("--weekly-pacing", "--pace-lookahead", "3h")
     a = set_ok("--final-window", "12h")

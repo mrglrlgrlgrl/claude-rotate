@@ -221,9 +221,25 @@ D_ = 86400
 check("top-level pace_lookahead defaults to 12h", R.PACE_LOOKAHEAD_S == 12 * H_)
 check("duration_s parses m, h and d",
       (R.duration_s("30m"), R.duration_s("12h"), R.duration_s("2d")) == (1800, 43200, 172800))
+check("duration_s takes a decimal and a sign on one unit",
+      (R.duration_s("13.5h"), R.duration_s("-24h"), R.duration_s("1.5d"),
+       R.duration_s("-90m"), R.duration_s("810m")) == (48600, -86400, 129600, -5400, 48600))
+check("duration_s -0h is 0", R.duration_s("-0h") == 0)
 check("duration_s rejects anything else",
-      all(R.duration_s(v) is None for v in ("12", "h", "1.5h", "12x", "", " 2d", 12, None)))
+      all(R.duration_s(v) is None for v in ("12", "h", "12x", "", " 2d", "+12h", ".5h", "12.h",
+                                            "1e3h", "13h30m", "1" * 400 + "h", 12, None)))
 saved_accts, saved_lookahead = R.ACCOUNTS, R.PACE_LOOKAHEAD_S
+R.ACCOUNTS = {"a": {"name": "a", "weekly_cap": 0.5, "weekly_pacing": True, "pace_lookahead": "-24h"}}
+neg_reset, neg_now, neg_used = 10_000_000.0, 10_000_000.0 - 2 * 86400, 0.3
+fresh_state("a")
+R.STATE["accounts"] = {"a": {"util_7d": neg_used, "reset_7d": neg_reset}}
+check("negative pace_lookahead delays the ramp, slope stays one week",
+      abs(R.cap_allowance("a", neg_reset, neg_now) - 0.5 * (5 * 86400 - 86400) / 604800) < 1e-9)
+R.ACCOUNTS["a"].pop("weekly_cap")
+neg_reset = time.time() + 5 * 86400
+R.STATE["accounts"]["a"]["reset_7d"] = neg_reset
+check("negative pace_lookahead: cap_relief_ts is reset - 1 week + 1 day + used * 1 week / cap",
+      abs(R.cap_relief_ts("a") - (neg_reset - 604800 + 86400 + neg_used * 604800)) < 1e-6)
 R.ACCOUNTS = {"a": {"name": "a", "weekly_cap": 0.5, "weekly_pacing": True},
               "b": {"name": "b"}}
 R.PACE_LOOKAHEAD_S = 12 * H_
