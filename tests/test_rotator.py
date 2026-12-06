@@ -903,8 +903,8 @@ check("batches 404: no rotation, nothing marked",
 check("query string still counts as /v1/messages",
       R.method_is_messages("/v1/messages?beta=true"))
 
-# 17. accounts[].final_window: paced up to max(lookahead, window), ranked first
-# in the window, weekly threshold given way to the hard limit
+# 17. accounts[].final_window: the allowance is the cap once the window opens,
+# ranked first in the window, weekly threshold given way to the hard limit
 D_ = 86400
 saved_th7, saved_look = R.THRESHOLD_7D, R.PACE_LOOKAHEAD_S
 R.THRESHOLD_7D, R.PACE_LOOKAHEAD_S = 0.98, 12 * H_
@@ -924,12 +924,12 @@ check("final_window 0m: in_final_window is false at reset - 1h",
 
 R.ACCOUNTS = {"a": {"name": "a", "weekly_cap": 0.5, "weekly_pacing": True,
                     "final_window": "12h", "pace_lookahead": "0m"}}
-check("N > L: the effective lookahead is the window",
-      R.pace_lookahead_s("a") == 12 * H_)
-check("N > L: a newly reset account is paced as if 12h old",
-      abs(R.cap_allowance("a", T + 168 * H_, T) - 0.5 * 12 / 168) < 1e-9)
-check("N > L: 13h before the reset the allowance is 167/168 of the cap",
-      abs(R.cap_allowance("a", T + 13 * H_, T) - 0.5 * 167 / 168) < 1e-9)
+check("N > L: the lookahead stays the account's own, the window does not raise it",
+      R.pace_lookahead_s("a") == 0)
+check("N > L: a newly reset account has no allowance before its window",
+      abs(R.cap_allowance("a", T + 168 * H_, T)) < 1e-9)
+check("N > L: 13h before the reset the allowance is 155/168 of the cap",
+      abs(R.cap_allowance("a", T + 13 * H_, T) - 0.5 * 155 / 168) < 1e-9)
 check("N > L: the full cap is reached as the window opens",
       R.cap_allowance("a", T + 12 * H_, T) == 0.5)
 R.ACCOUNTS = {"a": {"name": "a", "weekly_cap": 0.5, "weekly_pacing": True,
@@ -952,7 +952,58 @@ check("in_final_window: false once the reset has passed or when it is unknown",
       not R.in_final_window("a", T - 10, T) and not R.in_final_window("a", None, T))
 R.ACCOUNTS = {"a": {"name": "a", "weekly_cap": 0.5, "weekly_pacing": True,
                     "final_window": "2d", "pace_lookahead": "1d"}}
-check("N > L with an own L: the effective lookahead is 2d", R.pace_lookahead_s("a") == 2 * D_)
+check("N > L with an own L: pace_lookahead_s is the own 1d", R.pace_lookahead_s("a") == D_)
+del R.ACCOUNTS["a"]["pace_lookahead"]
+check("N > L with no own L: pace_lookahead_s is the top-level value", R.pace_lookahead_s("a") == 12 * H_)
+
+# 17a2. a negative pace_lookahead with a longer final_window: the window lifts the
+# allowance to the cap only when it opens (dougipp: '13.5h' and '-24h')
+N_ = 48600
+for cap_cfg, cap_v in (({}, 1.0), ({"weekly_cap": 0.5}, 0.5)):
+    R.ACCOUNTS = {"a": dict({"name": "a", "weekly_pacing": True, "priority": 3,
+                             "final_window": "13.5h", "pace_lookahead": "-24h"}, **cap_cfg)}
+    fresh_state("a")
+    R.THRESHOLD_7D = 0.9
+    reset = time.time() + 30 * D_
+    R.STATE["accounts"] = {"a": {"util_5h": 0.1, "util_7d": 0.9, "reset_7d": reset}}
+    for off, in_win in ((-60, False), (60, True)):
+        R.STATE["accounts"]["a"]["reset_7d"] = time.time() + N_ - off
+        r_, n_ = R.STATE["accounts"]["a"]["reset_7d"], time.time()
+        want = cap_v * 469740 / 604800 if not in_win else cap_v
+        check(f"cap {cap_v}, window {'open' if in_win else 'closed'}: cap_allowance",
+              abs(R.cap_allowance("a", r_, n_) - want) < 1e-6)
+        check(f"cap {cap_v}, window {'open' if in_win else 'closed'}: in_final_window, rank, threshold",
+              R.in_final_window("a") == in_win
+              and R.rank("a", None)[0] == (0 if in_win else 3)
+              and R.threshold_7d("a") == (R.HARD_LIMIT if in_win else R.THRESHOLD_7D))
+        if cap_v == 1.0:
+            check(f"util_7d 0.9, window {'open' if in_win else 'closed'}: cap_ok is {in_win}",
+                  R.cap_ok("a") == in_win)
+R.THRESHOLD_7D = 0.98
+# replays pass the sample's own reset and time: a sample inside the window gets the cap
+R.ACCOUNTS = {"a": {"name": "a", "weekly_cap": 0.5, "weekly_pacing": True,
+                    "final_window": "13.5h", "pace_lookahead": "-24h"}}
+check("replay: a sample inside the window uses the cap",
+      R.cap_allowance("a", 1_000_000.0, 1_000_000.0 - N_ + 60) == 0.5
+      and R.cap_allowance("a", 1_000_000.0, 1_000_000.0 - N_ - 60) < 0.5)
+# weekly_stretches: the sample's `available` flag follows the allowance at that sample's
+# own time. util 0.45 is over the shifted ramp (about 0.38 at 15.5h before the reset) but
+# under the cap 0.5.
+saved_hist, saved_state = R.HISTORY, R.STATE
+w_now = time.time()
+w_reset = w_now + 6 * H_
+def stretch_available(offset_to_reset):
+    ts = w_reset - offset_to_reset
+    R.HISTORY = [{"ts": ts - 3600, "accounts": {"a": [0.45, w_reset, 0.0, None]}},
+                 {"ts": ts, "accounts": {"a": [0.46, w_reset, 0.0, None]}}]
+    R.STATE = {"active_account": "a", "events": [],
+               "accounts": {"a": {"util_7d": 0.46, "reset_7d": w_reset}}}
+    return [s[3] for s in R.weekly_stretches(w_now)]
+check("weekly_stretches: a sample inside the window is available at util 0.45",
+      stretch_available(N_ - 7200)[0] is True)
+check("weekly_stretches: a sample before the window is not, over the shifted ramp",
+      stretch_available(N_ + 7200)[0] is False)
+R.HISTORY, R.STATE = saved_hist, saved_state
 
 # 17b. the 7d threshold gives way to hard_limit in the window; the 5h one stays
 R.THRESHOLD_7D = 0.5
@@ -1055,17 +1106,21 @@ check("after the reset traffic returns through priority_recovery",
       v == "switched" and R.STATE["active_account"] in ("b", "c")
       and R.STATE["events"][-1]["reason"] == "priority_recovery")
 
-# 17g. cap_relief_ts follows the effective lookahead
-def relief(extra):
+# 17g. cap_relief_ts uses the own lookahead, bounded by the window opening
+def relief(extra, used=0.4):
     R.ACCOUNTS = {"a": dict({"name": "a", "weekly_cap": 0.5, "weekly_pacing": True}, **extra)}
     fresh_state("a")
-    R.STATE["accounts"] = {"a": {"util_5h": 0.1, "util_7d": 0.4, "reset_7d": reset_7d}}
+    R.STATE["accounts"] = {"a": {"util_5h": 0.1, "util_7d": used, "reset_7d": reset_7d}}
 reset_7d = time.time() + 6 * D_
 relief({"final_window": "12h", "pace_lookahead": "0m"})
 check("cap-blocked here: util 0.4 is over the allowance and under the cap",
       not R.cap_ok("a") and 0.4 < 0.5)
-check("N > L: cap_relief_ts uses the 12h effective lookahead",
-      abs(R.cap_relief_ts("a") - (reset_7d - 604800 - 43200 + 0.4 * 604800 / 0.5)) < 1e-6)
+check("window 12h, lookahead 0m, 6 days out: cap_relief_ts is the plain-ramp lift time",
+      abs(R.cap_relief_ts("a") - (reset_7d - 604800 + 0.4 * 604800 / 0.5)) < 1e-6)
+relief({"final_window": "5.8d", "pace_lookahead": "0m"}, used=0.1)
+check("a window opening before the ramp lift bounds cap_relief_ts at reset - final_window",
+      abs(R.cap_relief_ts("a") - (reset_7d - 5.8 * D_)) < 1e-6
+      and R.cap_relief_ts("a") < reset_7d - 604800 + 0.1 * 604800 / 0.5)
 relief({"final_window": "6h"})
 with_fw = R.cap_relief_ts("a")
 relief({})

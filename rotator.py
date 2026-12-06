@@ -515,11 +515,11 @@ def weight(name: str) -> float:
 
 def pace_lookahead_s(name: str) -> float:
     """Pacing lookahead in seconds: the account's pace_lookahead, where "0m"
-    means none, else the top-level one when the account sets none."""
+    means none, else the top-level one when the account sets none. It may be
+    negative. final_window does not change it: the window lifts the allowance
+    to the cap only once it opens (see cap_allowance)."""
     own = duration_s(ACCOUNTS[name].get("pace_lookahead"))
-    base = PACE_LOOKAHEAD_S if own is None else own
-    window = final_window_s(name)
-    return max(base, window) if window else base
+    return PACE_LOOKAHEAD_S if own is None else own
 
 
 def final_window_s(name: str) -> int:
@@ -548,16 +548,20 @@ def threshold_7d(name: str) -> float:
 def cap_allowance(name: str, reset: float | None = None, now: float | None = None) -> float:
     """Weekly use an account may reach now. Without weekly_pacing this is
     weekly_cap, flat. With it, weekly_cap (1.0 when unset) scaled by how much
-    of the week has passed, counted from `lookahead` ahead. It reaches the cap
-    at lookahead before the weekly reset and never exceeds it. An unknown or
-    passed reset gives the cap. `reset` and `now` default to the account's
-    state reset and the clock; pass both to get the allowance at a past sample."""
+    of the week has passed, counted from `lookahead` ahead (the account's own
+    pace_lookahead, which may be negative). It reaches the cap at lookahead
+    before the weekly reset and never exceeds it. Inside the account's
+    final_window it is the cap. An unknown or passed reset gives the cap.
+    `reset` and `now` default to the account's state reset and the clock; pass
+    both to get the allowance at a past sample."""
     cap = ACCOUNTS[name].get("weekly_cap", 1.0)
     if reset is None:
         reset = STATE["accounts"].get(name, {}).get("reset_7d")
     if now is None:
         now = time.time()
     if not ACCOUNTS[name].get("weekly_pacing") or not reset or now >= reset:
+        return cap
+    if in_final_window(name, reset, now):
         return cap
     lookahead = pace_lookahead_s(name)
     return cap * min(max((now + lookahead - (reset - 604800)) / 604800, 0.0), 1.0)
@@ -765,6 +769,9 @@ def cap_relief_ts(name: str) -> float:
     if not ACCOUNTS[name].get("weekly_pacing") or used >= cap:
         return reset
     lifts = reset - 604800 - pace_lookahead_s(name) + used * 604800 / cap
+    window = final_window_s(name)
+    if window > 0:
+        lifts = min(lifts, reset - window)
     return min(max(lifts, now), reset)
 
 

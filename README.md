@@ -499,7 +499,7 @@ and `[DONE]`, not as a normal finish.
 | `accounts[].weekly_pacing` | `true` or `false` (default `false`): ramp this account's weekly allowance up through the week, to `weekly_cap` or to the full week when no cap is set, so the account is not drained early. See "Rotation policy". |
 | `pace_lookahead` | how long before an account's weekly reset the paced allowance opens to the full cap: a number, decimal allowed, and one unit `m`, `h` or `d`, for example `"12h"` or `"13.5h"` (default `"12h"`). A negative value, for example `"-24h"`, delays the ramp by that long (the slope stays one week), so the allowance stays below the cap until the reset; at `-7d` or less it stays 0 until a final window opens. Applies only to accounts with `weekly_pacing: true`. |
 | `accounts[].pace_lookahead` | overrides `pace_lookahead` for this account (default: the top-level value). Applies only with `weekly_pacing: true`. |
-| `accounts[].final_window` | how long before this account's weekly reset its final window opens: a number >= 0, decimal allowed, and one unit `m`, `h` or `d`, for example `"12h"` or `"13.5h"` (default: off; `"0m"` is off too). In the window the account ranks ahead of every priority tier and may use its weekly window up to `hard_limit`. Needs `weekly_pacing: true`. See "Rotation policy" and "Level 1: priority tiers". |
+| `accounts[].final_window` | how long before this account's weekly reset its final window opens: a number >= 0, decimal allowed, and one unit `m`, `h` or `d`, for example `"12h"` or `"13.5h"` (default: off; `"0m"` is off too). In the window the account ranks ahead of every priority tier and may use its weekly window up to its `weekly_cap`, or `hard_limit` with none. Needs `weekly_pacing: true`. See "Rotation policy" and "Level 1: priority tiers". |
 | `bind` / `port` | address and port the proxy listens on (defaults `"127.0.0.1"` / 8484). The environment variable `CLAUDE_ROTATE_BIND` overrides `bind`, for a container that must listen on `0.0.0.0` whatever the mounted config says. Both need a restart. |
 | `reload_poll_s` | seconds between checks of `config.json` and the token files for changes, which are then reloaded (default 5; 0 = off, leaving `SIGHUP`). Needs a restart. See "Reloading the configuration". |
 | `switch_threshold` | 5h-window utilization that triggers rotation (default 0.8) |
@@ -600,9 +600,9 @@ weekly window under `switch_threshold_7d`; a window past its reset counts as
   fallback. If it is the active account it is left at once, with no cooldown or
   margin, and the switch is logged as `weekly_cap`. A manual
   `claude-rotate-admin rotate` onto such an account is left on its next reply.
-  `accounts[].final_window` raises the effective lookahead to the larger of
-  `pace_lookahead` and the window, so the allowance reaches the cap when the
-  window opens, never later than `pace_lookahead` alone would.
+  `accounts[].final_window` does not change the ramp before it opens: until
+  then the account is paced by its own `pace_lookahead` alone. Once the window
+  is open the allowance is `weekly_cap`, or 1.0 when unset.
   With `weekly-pace`, a capped account's quota left is
   `weekly_cap − weekly utilization`.
 - If nothing is usable, the proxy waits on the account that can serve again
@@ -664,9 +664,7 @@ follows the same limit. The 5h `switch_threshold` and its reserve rule, a
 disabled, dead or rejected account, and a flat `weekly_cap` still apply. Traffic
 moves onto the account after the cooldown (`final_window` in the events feed),
 and back to the normal tiers (`priority_recovery`) once the weekly window
-resets. The window also sets a floor for `pace_lookahead` on that account, so a
-longer window than the lookahead paces the account as if it were that much
-older. `/rotate/status` shows `final_window` and `in_final_window`, and
+resets. `/rotate/status` shows `final_window` and `in_final_window`, and
 `priority` stays the configured value. A configured `priority` of 0 ties with
 an account in its window, and a negative one outranks it. `claude-rotate-admin
 set-account NAME --final-window 12h` sets the window and `--no-final-window`
@@ -1100,6 +1098,7 @@ those taken from other forks.
 - Replayed the last 30 days with each account removed, within the weekly and 5h limits, and added `weekly.without` to `/rotate/status` ([e167802](https://github.com/mrglrlgrlgrl/claude-rotate/commit/e167802)).
 - Showed that replay on the panel as a "Without each account" table of hours every account was spent and demand unserved, with the method's limits ([9edd350](https://github.com/mrglrlgrlgrl/claude-rotate/commit/9edd350)).
 - Labelled a meter over its switch threshold `spending reserve before reset` when the proxy is spending that reserve on purpose before its window resets, instead of `past switch point`, and described the reserve rule under Rotation policy ([2f160f7](https://github.com/mrglrlgrlgrl/claude-rotate/commit/2f160f7)).
+- Accepted decimal durations (`"13.5h"`) and a negative `pace_lookahead` (`"-24h"`, which delays the weekly ramp), and stopped `final_window` raising the pacing lookahead: until the window opens the account is paced by its own lookahead alone, and once open its allowance is the cap ([3acca84](https://github.com/mrglrlgrlgrl/claude-rotate/commit/3acca84)).
 - clement-z: Chart weekly quota across accounts and estimate when it runs out; `accounts[].weight` for mixed plan sizes ([206e956](https://github.com/clement-z/claude-rotate/commit/206e956), [9cc2167](https://github.com/clement-z/claude-rotate/commit/9cc2167)).
 - clement-z: Project 7 days ahead through shortfalls, shade periods at the limit, and measure the rate only over time with quota left ([c625633](https://github.com/clement-z/claude-rotate/commit/c625633), [5047e8d](https://github.com/clement-z/claude-rotate/commit/5047e8d), [0d8493e](https://github.com/clement-z/claude-rotate/commit/0d8493e)).
 - clement-z: Plot summed weekly usage against capacity, dropping at each reset; scrollable history around now ([a02cebb](https://github.com/clement-z/claude-rotate/commit/a02cebb), [56ef19e](https://github.com/clement-z/claude-rotate/commit/56ef19e)).
