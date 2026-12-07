@@ -1066,6 +1066,7 @@ those taken from other forks.
 - clement-z: Managed installer/uninstaller (`install.sh`, `uninstall.sh`) and `claude-rotate-admin` for local account/device administration ([fbf026f](https://github.com/clement-z/claude-rotate/commit/fbf026f)).
 - clement-z: `OPERATIONS.md` documenting routine service operations ([d5c4d6b](https://github.com/clement-z/claude-rotate/commit/d5c4d6b)).
 - clement-z: Refuse a request whose declared Content-Length is over `max_request_bytes` with 413 before reading its body ([267a6b5](https://github.com/clement-z/claude-rotate/commit/267a6b5), `declared_body` only; [d327c8e](https://github.com/mrglrlgrlgrl/claude-rotate/commit/d327c8e)).
+- clement-z: A loop stalled under the systemd watchdog writes every thread's stack to the journal after 20 s and again each timeout; `CLAUDE_ROTATE_STALL_DUMP_S` changes it, 0 turns it off ([3544fdf](https://github.com/clement-z/claude-rotate/commit/3544fdf), [a44a8ef](https://github.com/clement-z/claude-rotate/commit/a44a8ef)).
 - clement-z: A Claude stream the upstream breaks off reaches the client broken and is audited as `interrupted`, with no false interruption after its terminal event ([c788dfa](https://github.com/clement-z/claude-rotate/commit/c788dfa), [e79b040](https://github.com/clement-z/claude-rotate/commit/e79b040), [a534272](https://github.com/clement-z/claude-rotate/commit/a534272); [151d6fd](https://github.com/mrglrlgrlgrl/claude-rotate/commit/151d6fd)).
 
 **Usage tracking**

@@ -81,6 +81,20 @@ is separate. Monitor disk space, increasing restart counts and `storage_errors`
 in the authenticated `/rotate/status` response. An active process does not prove
 upstream token validity; also test a small Claude request through the proxy.
 
+If clients get 502 and the journal shows `Watchdog timeout` then a restart, the
+event loop stalled for 45 seconds and systemd killed the service. After 20
+seconds of stall the runner writes every thread's stack to the journal, and
+again every 20 seconds while the stall lasts: a `Timeout (0:00:20)!` line
+followed by one `Thread 0x... (most recent call first):` block per thread,
+innermost call first. A second dump with the same stack means the loop is stuck
+there; a different one means it is crawling. The stacks hold file names, line
+numbers and function names, no request data or credentials. Send the maintainer
+the journal from a minute before the timeout to the restart, for example
+`journalctl -u claude-rotate --since 23:41 --until 23:43`.
+`CLAUDE_ROTATE_STALL_DUMP_S` in a drop-in changes the 20 seconds (at least 1,
+and below `WatchdogSec` or no dump shows); 0 turns the dump off. Outside
+systemd's watchdog nothing is armed.
+
 ## Installed files
 
 | Purpose | Path |

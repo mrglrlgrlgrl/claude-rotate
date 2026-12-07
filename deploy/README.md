@@ -163,7 +163,9 @@ Readiness is reported only after uvicorn startup has created its listening
 socket. A watchdog notification is sent from uvicorn's own event loop every
 third of systemd's watchdog interval, honoring `WATCHDOG_PID` when present.
 A stalled loop stops notifications and systemd's 45-second watchdog triggers
-recovery. The runner supports filesystem and abstract `NOTIFY_SOCKET` paths
+recovery; 20 seconds into the stall, and every 20 seconds after, the runner
+writes every thread's stack, without variables, to the journal (see "Health and
+limits" in OPERATIONS.md). The runner supports filesystem and abstract `NOTIFY_SOCKET` paths
 without an sd_notify package. This is local loop/listener liveness, not proof of
 upstream availability, credential validity, or uninterrupted SSE delivery.
 
