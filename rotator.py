@@ -1170,6 +1170,66 @@ def spend_consume_first(spend: float, order: list, room) -> tuple:
     return takes, spend
 
 
+def five_hour_ratios(samples: list, stretches: list, cutoff: float) -> dict:
+    """{name: k}: each enabled account's 5h rises over its weekly rises across the
+    stretches starting at or after `cutoff` (`stretches` is weekly_stretches over
+    `samples`, stretch j running from sample j to j + 1). Only stretches where both
+    values are recorded at both ends and neither window reset count (a weekly reset is
+    a reset_7d more than 3600 s later, a 5h reset a reset_5h more than 600 s later).
+    An account with no usable rise in either is absent."""
+    sums = {}
+    for j, (start, *_) in enumerate(stretches):
+        if start < cutoff:
+            continue
+        for n, e in samples[j]["accounts"].items():
+            if n not in ACCOUNTS or disabled(n) or n not in samples[j + 1]["accounts"]:
+                continue
+            u, reset, u5, reset5 = entry_values(e)
+            u_2, reset_2, u5_2, reset5_2 = entry_values(samples[j + 1]["accounts"][n])
+            if None in (u5, reset5, u5_2, reset5_2) or reset_2 > reset + 3600 or reset5_2 > reset5 + 600:
+                continue
+            sums.setdefault(n, [0.0, 0.0])
+            sums[n][0] += max(0.0, u_2 - u)
+            sums[n][1] += max(0.0, u5_2 - u5)
+    return {n: s[1] / s[0] for n, s in sums.items() if s[0] > 0 and s[1] > 0}
+
+
+def sim_step(sim: dict, resets: dict, t: float, demand: float, k: dict) -> tuple:
+    """One stretch of the quota simulation, at time `t`. `sim` is {name: [weekly use,
+    latest weekly reset, 5h use, 5h window end or None]} in own-quota fractions and is
+    updated in place; `resets` is {name: weekly reset} for the accounts that can spend
+    now, each already in `sim`; `k` is five_hour_ratios. An account rolls to 0 use when
+    its reset is more than 3600 s later than the one held, and its 5h window closes
+    (use 0) once `t` reaches its end. Its room is min(HARD_LIMIT, cap_allowance at `t`)
+    minus weekly use, held to (HARD_LIMIT - 5h use) / k where k is known, times weight x
+    100 (weighted % of one quota). `demand` (same unit) is spent consume-first by
+    reset. Spending adds to weekly use and, where k is known, k x the use to 5h use,
+    opening a 5h window ending at t + 5 h if none is open. Returns
+    ({name: taken}, unmet), both weighted % of one quota."""
+    for n, reset in resets.items():
+        if reset > sim[n][1] + 3600:
+            sim[n][0] = 0.0
+        sim[n][1] = max(reset, sim[n][1])
+        if sim[n][3] is not None and t >= sim[n][3]:
+            sim[n][2], sim[n][3] = 0.0, None
+
+    def room(n):
+        share = weight(n) * 100  # weighted % of one quota per unit of own use
+        left = min(HARD_LIMIT, cap_allowance(n, resets[n], t)) - sim[n][0]
+        if n in k:
+            left = min(left, (HARD_LIMIT - sim[n][2]) / k[n])
+        return left * share
+    takes, unmet = spend_consume_first(demand, sorted(resets, key=lambda n: resets[n]), room)
+    for n, take in takes.items():
+        if take > 0:
+            sim[n][0] += take / (weight(n) * 100)
+            if n in k:
+                sim[n][2] += k[n] * take / (weight(n) * 100)
+                if sim[n][3] is None:
+                    sim[n][3] = t + 5 * 3600
+    return takes, unmet
+
+
 def weekly_outlook(now: float) -> dict:
     """The chart's series plus a PROJECT_DAYS projection: spend the burn rate
     consume-first (soonest weekly reset first); while every enabled account is at
@@ -1348,27 +1408,18 @@ def weekly_without(now: float, rate_per_day) -> dict:
         return WITHOUT_CACHE[1]
     samples, stretches = view_samples(now), weekly_stretches(now)
     cutoff = round(now - MONTH_DAYS * 86400)  # a stretch's start is a rounded ts
-    rows, sums = [], {}  # rows: (start, seconds, demand, {name: entry values at its start})
+    rows = []  # (start, seconds, demand, {name: entry values at its start})
     for j, (start, sec, rise, ok) in enumerate(stretches):
         if start < cutoff:
             continue
         entries = {n: entry_values(e) for n, e in samples[j]["accounts"].items()
                    if n in ACCOUNTS and not disabled(n)}
         rows.append((start, sec, rise if ok else rate_per_day / 86400 * sec, entries))
-        for n, (u, reset, u5, reset5) in entries.items():
-            if n not in samples[j + 1]["accounts"]:
-                continue
-            u_2, reset_2, u5_2, reset5_2 = entry_values(samples[j + 1]["accounts"][n])
-            if None in (u5, reset5, u5_2, reset5_2) or reset_2 > reset + 3600 or reset5_2 > reset5 + 600:
-                continue
-            sums.setdefault(n, [0.0, 0.0])
-            sums[n][0] += max(0.0, u_2 - u)
-            sums[n][1] += max(0.0, u5_2 - u5)
     if not rows:
         WITHOUT_CACHE = (key, {"note": "no usage history to replay yet"})
         return WITHOUT_CACHE[1]
     names = sorted({n for row in rows for n in row[3]})
-    k = {n: s[1] / s[0] for n, s in sums.items() if s[0] > 0 and s[1] > 0}
+    k = five_hour_ratios(samples, stretches, cutoff)
     total = sum(row[2] for row in rows)
 
     def run(skip):
@@ -1377,29 +1428,8 @@ def weekly_without(now: float, rate_per_day) -> dict:
         for start, sec, demand, entries in rows:
             live = {n: e for n, e in entries.items() if n != skip}
             for n, (u, reset, _, _) in live.items():
-                if n not in sim:
-                    sim[n] = [u, reset, 0.0, None]
-                    continue
-                if reset > sim[n][1] + 3600:
-                    sim[n][0] = 0.0
-                sim[n][1] = max(reset, sim[n][1])
-                if sim[n][3] is not None and start >= sim[n][3]:
-                    sim[n][2], sim[n][3] = 0.0, None
-
-            def room(n):
-                share = weight(n) * 100  # weighted % of one quota per unit of own use
-                left = min(HARD_LIMIT, cap_allowance(n, live[n][1], start)) - sim[n][0]
-                if n in k:
-                    left = min(left, (HARD_LIMIT - sim[n][2]) / k[n])
-                return left * share
-            takes, unmet = spend_consume_first(demand, sorted(live, key=lambda n: live[n][1]), room)
-            for n, take in takes.items():
-                if take > 0:
-                    sim[n][0] += take / (weight(n) * 100)
-                    if n in k:
-                        sim[n][2] += k[n] * take / (weight(n) * 100)
-                        if sim[n][3] is None:
-                            sim[n][3] = start + 5 * 3600
+                sim.setdefault(n, [u, reset, 0.0, None])  # first seen: starts at its sampled use
+            _, unmet = sim_step(sim, {n: e[1] for n, e in live.items()}, start, demand, k)
             if demand > 0:
                 unmet_all += max(0.0, unmet)
                 hours += sec * max(0.0, unmet) / demand

@@ -721,6 +721,30 @@ R.view_samples = view_was
 check("a failed compute raises and leaves the cache empty", raised and R.WITHOUT_CACHE is None)
 check("the next call computes the replay, not an interim note", "baseline" in R.weekly_without(now, 48.0))
 R.WITHOUT_CACHE = None
+
+# --- sim_step: one stretch of the shared quota simulation ---
+R.ACCOUNTS = {"a": {"name": "a"}, "b": {"name": "b"}}
+sim = {"a": [0.0, wres["a"], 0.0, None]}
+takes, unmet = R.sim_step(sim, {"a": wres["a"]}, now, 30.0, {"a": 5.0})
+check("k = 5, no cap, 5h use 0: demand 30 takes the 5h ceiling 1.0 / 5 = 20 and leaves 10 unmet",
+      takes == {"a": 20.0} and unmet == 10.0)
+check("...weekly use 0.2, 5h use 1.0 and a 5h window open to t + 5 h",
+      sim["a"] == [0.2, wres["a"], 1.0, now + 5 * 3600])
+sim = {"a": [0.0, wres["a"], 0.0, None], "b": [0.0, wres["b"], 0.0, None]}
+takes, unmet = R.sim_step(sim, {"a": wres["a"], "b": wres["b"]}, now, 30.0, {"a": 5.0})
+check("a second account with room takes the 10 the first could not (b has no k: no 5h ceiling)",
+      takes == {"a": 20.0, "b": 10.0} and unmet == 0.0 and sim["b"] == [0.1, wres["b"], 0.0, None])
+takes, unmet = R.sim_step(sim, {"a": wres["a"], "b": wres["b"]}, now + 3600, 30.0, {"a": 5.0})
+check("while a's 5h window is open it has no room: b takes its 30 and a stays at 0.2",
+      takes == {"a": 0.0, "b": 30.0} and unmet == 0.0 and sim["a"][0] == 0.2)
+takes, _ = R.sim_step(sim, {"a": wres["a"], "b": wres["b"]}, now + 5 * 3600, 5.0, {"a": 5.0})
+check("at the window's end a's 5h use resets to 0 and it takes again, soonest reset first",
+      takes == {"a": 5.0, "b": 0.0} and sim["a"][2] == 0.25
+      and sim["a"][3] == now + 10 * 3600)
+sim = {"a": [0.9, wres["a"], 0.0, None]}
+R.sim_step(sim, {"a": wres["a"] + 7 * D}, now, 0.0, {})
+check("a reset more than 3600 s later rolls weekly use to 0 and keeps the later reset",
+      sim["a"][0] == 0.0 and sim["a"][1] == wres["a"] + 7 * D)
 R.HARD_LIMIT = hard_was
 R.ACCOUNTS = {"a": {"name": "a"}, "b": {"name": "b"}}
 R.STATE = {"active_account": "a", "events": [], "accounts": {}}
