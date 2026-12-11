@@ -1231,9 +1231,14 @@ def sim_step(sim: dict, resets: dict, t: float, demand: float, k: dict) -> tuple
 
 
 def weekly_outlook(now: float) -> dict:
-    """The chart's series plus a PROJECT_DAYS projection: spend the burn rate
-    consume-first (soonest weekly reset first); while every enabled account is at
-    100% usage pauses until the next reset. `eta` is the first such moment. The rate
+    """The chart's series plus a PROJECT_DAYS projection: every SAMPLE_S, and at each
+    projected weekly reset, spend the burn rate through sim_step (consume-first, soonest
+    weekly reset first), each account held to its weekly ceiling (min(HARD_LIMIT,
+    cap_allowance at that time)) and, where five_hour_ratios knows its k, its 5h limit.
+    Demand that finds no room is lost. Usage drops at a projected reset by what that
+    account was projected to use (two points, before and after). `eta` is the first step
+    whose demand goes unmet while every account is at its weekly ceiling; `back` and
+    `back_account` the soonest projected reset after it. The rate
     covers stretches that start in the last RATE_HISTORY_DAYS: those in the last
     RATE_RECENT_DAYS weigh 1, older ones RATE_OLDER_WEIGHT, and only stretches with an
     account available (weekly_stretches) count."""
@@ -1267,42 +1272,42 @@ def weekly_outlook(now: float) -> dict:
         return out
     rate = num / den  # % of one weekly quota per second
     out["rate_per_day"] = round(rate * 86400, 1)
-    accts = {n: [e[0] * 100, e[1]] for n, e in weekly_snapshot().items()}
-    if rate <= 0 or not accts:
+    snap = weekly_snapshot()
+    if rate <= 0 or not snap:
         out["note"] = "weekly usage did not rise in the usage history"
         return out
-    for a in accts.values():
-        while a[1] <= now:  # reset passed with no reading since: assume the next week follows
-            a[1] += 7 * 86400
-
-    def left():
-        return sum(weight(n) * (100 - u) for n, (u, _) in accts.items())
+    resets = {n: e[1] for n, e in snap.items()}
+    for n in resets:
+        while resets[n] <= now:  # reset passed with no reading since: assume the next week follows
+            resets[n] += 7 * 86400
+    sim = {}  # name: [weekly use, weekly reset, 5h use, 5h window end], as sim_step holds it
+    for n, (u, _, u5, reset5) in snap.items():
+        open_5h = bool(reset5 and reset5 > now)
+        sim[n] = [u, resets[n], u5 if open_5h else 0.0, reset5 if open_5h else None]
+    k = five_hour_ratios(view_samples(now), weekly_stretches(now), round(now - VIEW_DAYS * 86400))
 
     def point(t):
-        return [round(t), round(sum(weight(n) * u for n, (u, _) in accts.items()), 1), out["capacity"]]
+        return [round(t), round(sum(weight(n) * sim[n][0] * 100 for n in sim), 1), out["capacity"]]
 
     t, horizon = now, now + PROJECT_DAYS * 86400
     proj = [point(t)]
     while t < horizon:
-        nxt = min(accts, key=lambda n: accts[n][1])
-        reset = accts[nxt][1]
-        end = min(reset, horizon)
-        empty = t + left() / rate
-        if empty < end:  # everything spent before the next reset: flat until it
-            for a in accts.values():
-                a[0] = 100.0
-            proj.append(point(empty))
-            if out["eta"] is None:
-                out.update(eta=round(empty), back=round(reset), back_account=nxt)
-        else:
-            takes, _ = spend_consume_first(
-                rate * (end - t), sorted(accts, key=lambda n: accts[n][1]),
-                lambda n: weight(n) * (100 - accts[n][0]))
-            for n, take in takes.items():
-                accts[n][0] += take / weight(n)
+        end = min(t + SAMPLE_S, horizon, *resets.values())
+        demand = rate * (end - t)
+        _, unmet = sim_step(sim, resets, t, demand, k)
+        if unmet > 1e-9 and out["eta"] is None and all(
+                sim[n][0] >= min(HARD_LIMIT, cap_allowance(n, resets[n], t)) - 1e-9 for n in sim):
+            run_out = t + (end - t) * (1 - unmet / demand)
+            nxt = min((n for n in resets if resets[n] >= run_out), key=lambda n: resets[n], default=None)
+            out["eta"] = round(run_out)
+            if nxt:
+                out.update(back=round(resets[nxt]), back_account=nxt)
         proj.append(point(end))
-        if end == reset:
-            accts[nxt] = [0.0, reset + 7 * 86400]
+        resetting = [n for n in sim if resets[n] == end]
+        for n in resetting:  # projected weekly reset: use drops, the 5h window carries on
+            resets[n] += 7 * 86400
+            sim[n][0], sim[n][1] = 0.0, resets[n]
+        if resetting:
             proj.append(point(end))
         t = end
     out["projection"] = proj

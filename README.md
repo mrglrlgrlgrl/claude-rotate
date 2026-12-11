@@ -371,10 +371,13 @@ rate-limit headers:
 - **Weekly quota, all accounts**: the enabled accounts' current weekly
   usage, summed (blue), against their combined capacity (orange: 100% per
   account, scaled by `accounts[].weight`). Usage drops at each account's weekly
-  reset by what that week used. A 7.5-day projection spends the burn rate
-  consume-first, pauses usage while every account is spent, and drops it at
-  each projected reset; it states when every account first reaches 100% and
-  when the next reset brings quota back. The rate counts only rises in usage,
+  reset by what that week used. A 7.5-day projection steps every 30 minutes
+  and spends the burn rate consume-first. Each account stays within its 5h
+  limit (from its measured 5h-to-weekly ratio), its weekly cap and its
+  pacing allowance, which rises over the week. Usage drops at each projected
+  reset by what that account was projected to use. The projection states when
+  every account is first at its weekly ceiling and when the next reset brings
+  quota back. The rate counts only rises in usage,
   so a reset does not cancel consumption. It covers the last 14 days, with
   the last 7 days weighted 4 times the older days, and counts only time when an
   account was available under its allowance and `hard_limit`. Periods when

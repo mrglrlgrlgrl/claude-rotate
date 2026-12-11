@@ -269,8 +269,14 @@ proj = out["projection"]
 # 4/3 = 130.7 spent, a fills to 100 (70) and b takes 60.7, total 160.7, then a drops to
 # 0 (60.7). The 7.5-day horizon (+180 h) adds 32 h x 4/3 = 42.7: b fills (39.3) and a
 # takes 3.3, total 103.3. Nothing runs out first, so there is no ETA.
+def proj_at(points, t):
+    """The projected usage at instant t: the points there, in order (before, after a reset)."""
+    return [p[1] for p in points if p[0] == round(t)]
+
+
 check("7.5-day projection drops usage at each reset",
-      [p[1] for p in proj] == [60, 126.7, 30, 160.7, 60.7, 103.3])
+      proj_at(proj, now + 50 * H) == [126.7, 30] and proj_at(proj, new_a) == [160.7, 60.7]
+      and proj_at(proj, now + 7.5 * 86400) == [103.3] and proj[0][1] == 60)
 check("projected capacity stays flat", all(p[2] == 200 for p in proj))
 check("no shortfall inside the horizon: no ETA, projection ends at 7.5 days",
       out["eta"] is None and out["back"] is None and out["back_account"] is None
@@ -341,11 +347,74 @@ weekly_state(0.30, 0.30)
 out = R.weekly_outlook(now)
 check("a high weighted rate: the projection pauses flat at capacity and resumes at a's reset",
       out["rate_per_day"] == 48.0
-      and [p[1] for p in out["projection"]] == [60, 160, 60, 200, 200, 100, 164]
+      and proj_at(out["projection"], now + 50 * H) == [160, 60]
+      and proj_at(out["projection"], now + 120 * H) == [200]
+      and proj_at(out["projection"], new_a - 1800) == [200]
+      and proj_at(out["projection"], new_a) == [200, 100]
+      and proj_at(out["projection"], now + 7.5 * 86400) == [164]
       and all(p[2] == 200 for p in out["projection"]))
 check("high rate: ETA is the first shortfall at +120 h; quota returns at a's reset",
       abs(out["eta"] - (now + 120 * H)) <= 5 and out["back"] == round(new_a)
       and out["back_account"] == "a")
+
+# A weekly cap holds an account's projected use. a (cap 0.3) resets first, at +30 h, b
+# (uncapped) at +100 h. Each 10 h stretch rises 20 points, so the rate is 2 points/h;
+# both start at 0.20. a takes 10 points up to its cap, b the other 50 by +30 h, so the
+# total before a's reset is 40 + 60 = 100 and the drop is a's cap x weight, 30 (the old
+# model filled a to 100 and dropped 80).
+R.ACCOUNTS = {"a": {"name": "a", "weekly_cap": 0.3}, "b": {"name": "b"}}
+ra, rb2 = now + 30 * H, now + 100 * H
+R.HISTORY = [{"ts": now - 20 * H, "accounts": {"a": [0.00, ra], "b": [0.00, rb2]}},
+             {"ts": now - 10 * H, "accounts": {"a": [0.10, ra], "b": [0.10, rb2]}}]
+R.STATE = {"active_account": "a", "events": [], "accounts": {
+    "a": {"util_7d": 0.2, "reset_7d": ra}, "b": {"util_7d": 0.2, "reset_7d": rb2}}}
+out = R.weekly_outlook(now)
+check("a capped account's projected reset drop is its cap, the rest of the demand lands on b",
+      out["rate_per_day"] == 48.0 and proj_at(out["projection"], ra) == [100, 70]
+      and proj_at(out["projection"], ra - 1800) == [99])
+
+# 5h limits hold an account's projected use. a has k = 5 (5h rises 5x its weekly rises),
+# so one 5h window lets it use 20 points. It is 5h-limited until +2 h, then spends 20 in
+# each window (+2 h to +7 h, +7 h to +12 h) and resets at +12 h; b resets at +100 h.
+# Alone, a runs 20 -> 40 by +7 h and 60 just before its reset: the drop is 60, below 100.
+# With b (rate 7.5 points/h, more than a's 4/h), b takes the excess: 30 + 7.5 x 12 = 120
+# before a's reset, and 60 after (b's 10 + 50).
+ra, rb2, r5 = now + 12 * H, now + 100 * H, now + 2 * H
+R.ACCOUNTS = {"a": {"name": "a"}, "b": {"name": "b"}}
+R.HISTORY = [{"ts": now - 4 * H, "accounts": {"a": [0.00, ra, 0.0, r5], "b": [0.00, rb2]}},
+             {"ts": now - 2 * H, "accounts": {"a": [0.10, ra, 0.5, r5], "b": [0.05, rb2]}}]
+R.STATE = {"active_account": "a", "events": [], "accounts": {
+    "a": {"util_7d": 0.2, "util_5h": 1.0, "reset_7d": ra, "reset_5h": r5},
+    "b": {"util_7d": 0.1, "reset_7d": rb2}}}
+out = R.weekly_outlook(now)
+check("5h limit: with b, the excess over a's 20 per window goes to b",
+      out["rate_per_day"] == 180.0 and proj_at(out["projection"], ra) == [120, 60])
+R.ACCOUNTS["b"]["disabled"] = True
+out = R.weekly_outlook(now)
+alone = out["projection"]
+check("5h limit: a alone rises 0 while 5h-limited, then at most 20 per 5h window",
+      proj_at(alone, now + 2 * H) == [20] and proj_at(alone, now + 7 * H) == [40]
+      and proj_at(alone, ra) == [60, 0])
+check("5h limit: the reset drop equals the projected use just before it, below 100",
+      max(p[1] for p in alone if p[0] < round(ra)) == 60)
+R.ACCOUNTS["b"] = {"name": "b"}
+
+# Pacing holds an account's projected use under its rising allowance. a is paced with no
+# cap and resets at +84 h (half way through its week); b is disabled. The rate is 10
+# points/h, far above the allowance, so a sits at it as it rises.
+R.ACCOUNTS = {"a": {"name": "a", "weekly_pacing": True}, "b": {"name": "b", "disabled": True}}
+rp = now + 84 * H
+R.HISTORY = [{"ts": now - 4 * H, "accounts": {"a": [0.00, rp]}},
+             {"ts": now - 2 * H, "accounts": {"a": [0.20, rp]}}]
+R.STATE = {"active_account": "a", "events": [], "accounts": {
+    "a": {"util_7d": 0.4, "reset_7d": rp}, "b": {"util_7d": 0.0, "reset_7d": rp}}}
+out = R.weekly_outlook(now)
+mid = proj_at(out["projection"], now + 24 * H)
+allow = R.cap_allowance("a", rp, now + 24 * H) * 100
+check("paced account: projected use at mid-week is at most the allowance then",
+      len(mid) == 1 and mid[0] <= allow + 0.05 and abs(mid[0] - allow) <= 0.35 and allow > 50
+      and all(p[1] <= R.cap_allowance("a", rp, p[0]) * 100 + 0.05
+              for p in out["projection"] if p[0] < round(rp)))
 
 R.HISTORY = []
 check("no rate without an hour of history", R.weekly_outlook(now)["eta"] is None
