@@ -2131,7 +2131,7 @@ PANEL_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta
  <div class="card tile"><div class="label">Cost-equivalent, 7 d</div><div class="v" id="k-cost">–</div><div class="muted small" id="k-cost-sub"></div></div>
 </section>
 <section class="accounts" id="accounts"></section>
-<section class="card"><h2>Weekly quota, all accounts <span class="muted" style="font-weight:400">summed weekly usage &middot; 31 days + 7.5-day projection</span>
+<section class="card"><h2>Weekly quota, all accounts <span class="seg" id="wk-period"></span> <span class="muted" id="wk-head" style="font-weight:400">summed weekly usage &middot; 7 days + 7.5-day projection</span>
  <span class="legend"><span><span class="key" style="border-color:var(--s1)"></span>Usage</span><span><span class="key" style="border-color:var(--s2)"></span>Limit</span>
  <span><span class="key dash" style="border-color:var(--muted)"></span>Projected</span><span><span class="key band"></span>&#9940; Every account at its limit</span></span>
  <button class="linkbtn" id="tbl">Table</button></h2>
@@ -2154,7 +2154,8 @@ const cleanURL = new URL(location.href);
 cleanURL.searchParams.delete('key');
 history.replaceState(null, '', cleanURL.pathname + cleanURL.search + cleanURL.hash);
 const $=id=>document.getElementById(id), H=3600, D=86400, PERIODS={'24 h':'24h','7 d':'7d','30 d':'30d','All time':'all'};
-let period='7 d', acctPeriod='24 h', showTable=false, WK=null;
+const WKR={'7 d':'','30 d':'?weekly_range=30d','All time':'?weekly_range=all'};
+let period='7 d', acctPeriod='24 h', wkPeriod='7 d', wkReset=false, showTable=false, WK=null;
 const OPEN=new Set();  // models whose per-device rows are shown
 function esc(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function fmt(n){n=n||0;return n>=1e6?(n/1e6).toFixed(n>=1e7?0:1)+'M':n>=1e3?(n/1e3).toFixed(n>=1e4?0:1)+'k':''+Math.round(n)}
@@ -2192,7 +2193,8 @@ function meter(label,u,thr,reset,ts,a,rs){
     +`<span><b>${Math.round(u*100)}%</b> <span class="muted small"${ts?` title="${esc(resetTitle(ts))}"`:''}>${reset}</span><span class="small">${sev[1]}</span></span></div>`}
 function spark(v){if(!v||!v.length)return '';const w=96,h=24,m=Math.max(...v)||1,y=x=>(h-2-x/m*(h-4)).toFixed(1);
   return `<svg width="${w}" height="${h}"><polyline points="${v.map((x,i)=>(i/(v.length-1)*w).toFixed(1)+','+y(x)).join(' ')}" fill="none" stroke="var(--muted)" stroke-width="1.5"/><circle cx="${w}" cy="${y(v[v.length-1])}" r="3" fill="var(--s1)"/></svg>`}
-function weekly(p){
+function weekly(p,hl){  // p: the series and projection drawn (the chosen range); hl: the 7 d outlook the demand, month and replay lines read
+  hl=hl||p;
   if(!p||!p.series.length) return 'collecting data';
   const wk=$('weekly'),cw=Math.max(300,wk.getBoundingClientRect?Math.floor(wk.getBoundingClientRect().width)||1100:wk.clientWidth||1100),Hh=cw<600?220:270,L=48,R=12,T=14,B=26, now=p.series[p.series.length-1][0];
   const all=p.series.concat(p.projection.slice(1)), last=p.series[p.series.length-1];
@@ -2206,7 +2208,7 @@ function weekly(p){
   WK={all,now,x0,pps,start:fit?0:X(now-half)};
   if(showTable){let h='<table><tr><th>Time</th><th>Usage</th><th>Limit</th><th>Headroom</th></tr>';
     for(const q of all.filter((q,i)=>i%48===0||i===all.length-1)) h+=`<tr><td>${esc(when(q[0]))}${q[0]>now?' (projected)':''}</td><td>${Math.round(q[1])}%</td><td>${Math.round(q[2])}%</td><td>${Math.round(q[2]-q[1])}%</td></tr>`;
-    return h+'</table>'+sentence(p,now)}
+    return h+'</table>'+sentence(p,now,hl)}
   let y=`<svg width="${L}" height="${Hh}">`, s=`<svg width="${PW}" height="${Hh}"><rect x="${X(now)}" y="${T}" width="${X(x1)-X(now)}" height="${Hh-T-B}" fill="#fff" opacity=".025"/>`, from=null;
   const band=(a,b)=>`<rect class="hit" x="${X(a)}" y="${T}" width="${(X(b)-X(a)).toFixed(1)}" height="${Hh-T-B}" fill="var(--crit)" opacity=".2"/>`;
   for(const q of all){const hit=q[2]-q[1]<=0.1;  // every account at its weekly limit: usage has met the limit line
@@ -2221,7 +2223,7 @@ function weekly(p){
   for(let i=1;i<all.length;i++){const dn=all[i-1][1]-all[i][1]; if(dn>=1) s+=`<text x="${X(all[i-1][0])}" y="${Y(all[i-1][1])-8}" text-anchor="middle">reset &minus;${Math.round(dn)}</text>`}  // a weekly reset gave quota back
   for(const [i,c,dy] of [[1,'var(--s1)',18],[2,'var(--s2)',-9]])  // usage label below its dot, limit above
     s+=`<circle cx="${X(now)}" cy="${Y(last[i])}" r="4.5" fill="${c}" stroke="var(--surface)" stroke-width="2"/><text x="${X(now)-8}" y="${Y(last[i])+dy}" text-anchor="end" style="fill:var(--ink)">${Math.round(last[i])}%</text>`;
-  return `<div class="wk">${y}</svg><div class="wk-scroll" id="wk-scroll">${s}<line id="xh" x1="0" x2="0" y1="${T}" y2="${Hh-B}" stroke="var(--ink2)" opacity="0"/></svg></div></div>`+sentence(p,now)}
+  return `<div class="wk">${y}</svg><div class="wk-scroll" id="wk-scroll">${s}<line id="xh" x1="0" x2="0" y1="${T}" y2="${Hh-B}" stroke="var(--ink2)" opacity="0"/></svg></div></div>`+sentence(p,now,hl)}
 function demandLine(d){
   if(!d) return '';
   if(d.week_pct==null) return `<div class="sentence">${esc(d.note)}</div>`;
@@ -2241,10 +2243,10 @@ function withoutLine(w){
   return `<div class="sentence">Without each account: the last ${esc(w.days)} days replayed with one account removed.</div>`
     +`<table><tr><th>Accounts</th><th>Every account spent</th><th>Demand unserved</th></tr>${rows}</table>`
     +`<div class="sentence muted">A model, not a measurement: it steps through 30-min samples, so a burst shorter than one is not seen, and it models each account's 5h limit from the ratio of its 5h to weekly rises it recorded.${no5?` ${no5} ${w.no_5h.length===1?'has':'have'} too little 5h data and ${w.no_5h.length===1?'is':'are'} modelled on weekly quota only.`:''}</div>`}
-function sentence(p,now){
-  return sentence1(p,now)+demandLine(p.demand)+monthLine(p.month)+withoutLine(p.without)}
+function sentence(p,now,hl){
+  return sentence1(p,now)+demandLine(hl.demand)+monthLine(hl.month)+withoutLine(hl.without)}
 function sentence1(p,now){
-  const rate=p.rate_per_day==null?'':`At the current rate (${p.rate_per_day}% of a weekly quota per day), `;
+  const rate=p.rate_per_day==null?'':`At the ${{'30d':'30-day','all':'all-time'}[p.range]||'current'} rate (${p.rate_per_day}% of a weekly quota per day), `;
   if(p.eta) return `<div class="sentence">${rate}every account ${p.eta<=now+60?'is at 100% now':'is spent at <b>'+esc(when(p.eta))+'</b>'}; quota returns at ${esc(when(p.back))} when ${esc(p.back_account)} resets.</div>`;
   return `<div class="sentence">${p.note?esc(p.note):rate+'no shortfall in the next 7.5 days.'}</div>`}
 $('weekly').onpointerdown=$('weekly').onpointermove=e=>{  // pointerdown: a tap on a touch screen
@@ -2265,12 +2267,13 @@ $('weekly').onpointerdown=$('weekly').onpointermove=e=>{  // pointerdown: a tap 
 $('weekly').onpointerleave=e=>{if(e.pointerType==='touch') return;  // touch fires leave right after the tap
   $('tip').style.display='none'; const xh=document.querySelector('#xh'); if(xh) xh.setAttribute('opacity','0')};
 $('tbl').onclick=()=>{showTable=!showTable; $('tbl').textContent=showTable?'Chart':'Table'; refresh()};
+$('wk-period').onclick=e=>{const p=e.target.dataset&&e.target.dataset.p; if(p&&p in WKR){wkPeriod=p; wkReset=true; refresh()}};
 $('period').onclick=e=>{const p=e.target.dataset&&e.target.dataset.p; if(p){period=p; refresh()}};
 $('models').onclick=e=>{const r=e.target.closest&&e.target.closest('tr[data-m]'); if(r){const m=r.dataset.m; OPEN.has(m)?OPEN.delete(m):OPEN.add(m); refresh()}};
 $('acct-period').onclick=e=>{const p=e.target.dataset&&e.target.dataset.p; if(p){acctPeriod=p; refresh()}};
 const api=path=>fetch(path,{headers:KEY?{Authorization:'Bearer '+KEY}:{},cache:'no-store'});
 async function refresh(){
-  const [sr, tr] = await Promise.all([api('/rotate/status'), api('/rotate/stats')]);
+  const [sr, tr] = await Promise.all([api('/rotate/status'+WKR[wkPeriod]), api('/rotate/stats')]);
   if(sr.status===401){
     KEY=null; try{sessionStorage.removeItem(SKEY)}catch(e){}
     $('alerts').innerHTML='<div class="banner warn">&#9888; <span>No device key: open the panel link with ?key=&lt;device key&gt;</span></div>';
@@ -2306,8 +2309,10 @@ async function refresh(){
       +meter('5h',u5,st.switch_threshold,a.reset_5h_in_min>0?'resets in '+dur(a.reset_5h_in_min*60):'window idle',a.reset_5h_in_min>0&&a.reset_5h,null,a.reserve_spendable)
       +meter('7d',u7,st.switch_threshold_7d,a.reset_7d_in_h>0?'resets in '+dur(a.reset_7d_in_h*H):'window idle',a.reset_7d_in_h>0&&a.reset_7d,a,a.reserve_spendable)+'</div>'}).join('');
   const sc=$('wk-scroll'), keep=sc&&sc.scrollWidth?sc.scrollWidth-sc.clientWidth-sc.scrollLeft:null;  // keep the view across redraws
-  $('weekly').innerHTML=weekly(wk);
-  const nsc=$('wk-scroll'); if(nsc&&WK) nsc.scrollLeft=keep==null?WK.start:nsc.scrollWidth-nsc.clientWidth-keep;
+  const wr=wk.range, span=!wr||wr.range==='7d'?'7 days':wr.range==='30d'?'30 days':'all time since '+esc(day(wr.since));
+  $('wk-head').innerHTML=`summed weekly usage &middot; ${span} + 7.5-day projection`;
+  $('weekly').innerHTML=weekly(wr||wk,wk);
+  const nsc=$('wk-scroll'); if(nsc&&WK) nsc.scrollLeft=keep==null||wkReset?WK.start:nsc.scrollWidth-nsc.clientWidth-keep; wkReset=false;
   // devices: configured ones, then removed ones that still have history
   const roster=stats.devices||{}, gone=Object.keys((per.all||{}).device||{}).filter(n=>!(n in roster)&&n!=='?');
   let dh=`<tr><th>Device</th><th class="l">Status</th><th class="l">Last model</th><th>24 h</th><th>7 d</th><th>30 d</th><th>All time${per.since?' <span class="muted">since '+esc(per.since)+'</span>':''}</th><th>30-day trend</th></tr>`;
@@ -2318,8 +2323,8 @@ async function refresh(){
       +cell(((per.all||{}).device||{})[name],'All time'+(per.since?' since '+esc(per.since):''))+`<td data-l="30-day trend">${spark((per.trend||{})[name])}</td></tr>`}
   $('devices').innerHTML=dh;
   // models and accounts, each over its own chosen period
-  const segs=cur=>Object.keys(PERIODS).map(p=>`<button data-p="${p}" class="${p===cur?'on':''}">${p}</button>`).join('');
-  $('period').innerHTML=segs(period); $('acct-period').innerHTML=segs(acctPeriod);
+  const segs=(cur,labels=Object.keys(PERIODS))=>labels.map(p=>`<button data-p="${p}" class="${p===cur?'on':''}">${p}</button>`).join('');
+  $('period').innerHTML=segs(period); $('acct-period').innerHTML=segs(acctPeriod); $('wk-period').innerHTML=segs(wkPeriod,Object.keys(WKR));
   const byCost=o=>Object.entries(o||{}).sort((a,b)=>(b[1].cost_usd||0)-(a[1].cost_usd||0));
   const figs=b=>{const prompt=(b.input_tokens||0)+(b.cache_read||0)+(b.cache_write||0);
     return `<td>${fmt(b.requests)}</td><td>${fmt(tok(b))}</td><td>${prompt?Math.round((b.cache_read||0)/prompt*100):0}%</td><td>${money(b.cost_usd)}</td>`};

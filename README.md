@@ -388,8 +388,19 @@ rate-limit headers:
   for values; **Table** shows the same data as a table. History is sampled
   every 30 min into `usage_history.json` next to `state.json` and kept
   365 days, with the 5h usage and 5h reset of each account in every sample
-  from this version on (older samples hold the weekly values only). The chart
-  shows the last 31 days, and the burn rate uses the last 14.
+  from this version on (older samples hold the weekly values only).
+  A **7 d / 30 d / All time** selector in the card header picks the history the
+  chart draws (7 d is the default; it is not stored, so a reload returns to it).
+  7 d draws the last 7 days at the burn rate above, which uses the last 14
+  days. 30 d draws the last 30 days and All time every retained sample (the
+  header says `all time since <day>`), each at its own rate: the plain average
+  of every stretch with an account available in that range, all weighted 1.
+  The sentence under the chart says `At the 30-day rate` or `At the all-time
+  rate` for those two, and every range projects 7.5 days ahead. The chart alone
+  takes the range's rate: the hero, the Burn rate tile and its How popup, the
+  demand line and the replay below keep the 7 d rate. Picking a range
+  scrolls the chart back to now. The panel asks for it with
+  `/rotate/status?weekly_range=30d` or `=all`, which adds `weekly.range`.
   One line under the chart gives the weekly demand: the burn rate shown in
   the sentence above it and on the Burn rate tile, times 7 days, as a share of
   one weekly quota, and the number of weight-1 accounts that covers it next to
