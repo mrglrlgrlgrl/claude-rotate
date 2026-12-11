@@ -601,16 +601,29 @@ got = R.weekly_outlook(now)
 check("...and the same outlook: rate, rate_calc, demand inputs and projection",
       got == want_out and got["rate_per_day"] == 32.0)
 
-# the chart reads the last 31 days; the burn rate the stretches starting in the last 14
-R.HISTORY = [{"ts": now - 40 * 86400, "accounts": {"a": [0.1, rb, 0, None], "b": [0.1, rb, 0, None]}},
-             {"ts": now - 35 * 86400, "accounts": {"a": [0.2, rb, 0, None], "b": [0.2, rb, 0, None]}},
-             *two]
-check("samples older than 31 days are not in weekly_outlook series",
+# the default chart draws the last 7 days, "30d" the last 30, "all" every retained sample
+def aged(*days):
+    return [{"ts": now - d * 86400, "accounts": {"a": [0.1, rb, 0, None], "b": [0.1, rb, 0, None]}}
+            for d in days]
+
+
+R.HISTORY = aged(200, 31, 8) + two
+check("the default series drops a sample 8 days old and the older ones",
       R.weekly_outlook(now)["series"] == want_out["series"]
       and len(R.weekly_outlook(now)["series"]) == 4)
-R.HISTORY = [{"ts": now - 30 * 86400, "accounts": {"a": [0.1, rb], "b": [0.1, rb]}}, *two]
-check("a sample 30 days old is still in the series",
-      len(R.weekly_outlook(now)["series"]) == 5)
+R.HISTORY = aged(6) + two
+check("the default series keeps a sample 6 days old",
+      len(R.weekly_outlook(now)["series"]) == 5 and R.weekly_outlook(now)["since"] == round(now - 6 * 86400))
+R.HISTORY = aged(200, 31, 29) + two
+r30, rall = R.weekly_outlook(now, "30d"), R.weekly_outlook(now, "all")
+check("30d keeps a sample 29 days old and drops one 31 days old",
+      len(r30["series"]) == 5 and r30["since"] == round(now - 29 * 86400) and r30["range"] == "30d")
+check("all keeps a sample 200 days old",
+      len(rall["series"]) == 7 and rall["since"] == round(now - 200 * 86400) and rall["range"] == "all")
+check("the default outlook names its range 7d, 30d and all omit rate_calc",
+      R.weekly_outlook(now)["range"] == "7d" and "rate_calc" in R.weekly_outlook(now)
+      and "rate_calc" not in r30 and "rate_calc" not in rall)
+R.RANGE_CACHE.clear()
 
 # three samples 16, 22 and 28 days back, at the first sample's values, add no stretch to the rate
 base = [{"ts": now - 30 * H, "accounts": {"a": [0.20, rb], "b": [0.20, rb]}},
@@ -627,7 +640,119 @@ check("samples older than 14 days leave rate_per_day, demand and rate_calc uncha
       withold["rate_per_day"] == plain["rate_per_day"] and withold["rate_calc"] == plain["rate_calc"]
       and R.weekly_demand(withold["rate_per_day"]) == R.weekly_demand(plain["rate_per_day"])
       and withold["rate_calc"]["history_days"] == R.RATE_HISTORY_DAYS == 14)
-check("...while the series now holds them", len(withold["series"]) == len(plain["series"]) + 3)
+check("...while the 7d series holds neither and the 30d series holds them",
+      len(withold["series"]) == len(plain["series"])
+      and len(R.weekly_outlook(now, "30d")["series"]) == len(plain["series"]) + 3)
+R.RANGE_CACHE.clear()
+
+# --- weekly ranges: each range measures its own burn rate, for its chart only ---
+# Stretches (weight 1 each, all available): E-F 10 h rise 20 and F-A 180 d less 10 h rise 0 (200
+# and 20 days back), A-B 10 h rise 20, B-C 17 d less 10 h rise 0, C-D 10 h rise 20 (3 days back)
+# and D-now 3 d less 10 h rise 0 (usage ends where D left it).
+R.ACCOUNTS = {"a": {"name": "a"}, "b": {"name": "b"}}
+weekly_state(0.30, 0.30)
+R.RANGE_CACHE.clear()
+
+
+def pair(u):
+    return {"a": [u, new_a], "b": [u, rb]}
+
+
+recent_hist =[{"ts": now - 20 * 86400, "accounts": pair(0.10)},
+               {"ts": now - 20 * 86400 + 10 * H, "accounts": pair(0.20)},
+               {"ts": now - 3 * 86400, "accounts": pair(0.20)},
+               {"ts": now - 3 * 86400 + 10 * H, "accounts": pair(0.30)}]
+deep_hist = [{"ts": now - 200 * 86400, "accounts": pair(0.0)},
+             {"ts": now - 200 * 86400 + 10 * H, "accounts": pair(0.10)}]
+R.HISTORY = recent_hist
+r7, r30 = R.weekly_outlook(now), R.weekly_outlook(now, "30d")
+# 7d: only the stretches starting in the last 14 days (C-D and D-now): 20 / 3 days
+check("7d keeps today's rate: 20 points over the 3 days since C, 6.7/day", r7["rate_per_day"] == 6.7)
+check("30d is the plain average over every available stretch: 40 points in 20 days, 2.0/day",
+      r30["rate_per_day"] == 2.0)
+R.HISTORY = deep_hist + recent_hist
+R.RANGE_CACHE.clear()
+rall = R.weekly_outlook(now, "all")
+check("all counts a rise 200 days back: 60 points in 200 days, 0.3/day", rall["rate_per_day"] == 0.3)
+check("...while the 7d rate stays 6.7", R.weekly_outlook(now)["rate_per_day"] == 6.7)
+R.HISTORY = recent_hist
+R.RANGE_CACHE.clear()
+r7, r30 = R.weekly_outlook(now), R.weekly_outlook(now, "30d")
+for name, o in (("7d", r7), ("30d", r30), ("all", rall)):
+    check(f"{name} projection ends at exactly now + 7.5 days, however long the range",
+          o["projection"][-1][0] == round(now + R.PROJECT_DAYS * 86400) and R.PROJECT_DAYS == 7.5)
+check("the 30d projection runs at its own rate, so it differs from the 7d one",
+      r30["projection"] != r7["projection"]
+      and r30["projection"][-1][1] < r7["projection"][-1][1])
+check("the 30d outlook has a note-free rate and no eta", r30.get("note") is None and r30["eta"] is None)
+
+# /rotate/status?weekly_range=30d: the range rate drives its own chart only
+R.ACCOUNTS = {n: {"name": n} for n in "ab"}
+R.PANEL_TAILNET = True
+R.WITHOUT_CACHE = None
+
+
+def status_of(**kw):
+    return asyncio.run(R.rotate_status(type("Req", (), {"headers": {"tailscale-user-login": "x"}})(), **kw))
+
+
+plain_status, ranged_status = status_of(), status_of(weekly_range="30d")
+check("no weekly_range: no weekly.range, and weekly.series spans 7 days",
+      "range" not in plain_status["weekly"] and plain_status["weekly"]["since"] == round(now - 3 * 86400)
+      and plain_status["weekly"]["series"][0][0] == round(now - 3 * 86400))
+rg = ranged_status["weekly"]["range"]
+check("weekly_range=30d: weekly.range holds range 30d and its own keys",
+      rg["range"] == "30d" and set(rg) == {"range", "since", "series", "projection", "rate_per_day",
+                                          "eta", "back", "back_account", "capacity", "note"}
+      and rg["rate_per_day"] == 2.0 and rg["since"] == round(now - 20 * 86400))
+check("...and weekly.rate_per_day, demand and without keep the 7d values",
+      ranged_status["weekly"]["rate_per_day"] == plain_status["weekly"]["rate_per_day"] == 6.7
+      and ranged_status["weekly"]["demand"] == plain_status["weekly"]["demand"]
+      and ranged_status["weekly"]["demand"]["week_pct"] == round(7 * 6.7, 1)
+      and ranged_status["weekly"]["without"] == plain_status["weekly"]["without"]
+      and ranged_status["weekly"]["series"] == plain_status["weekly"]["series"])
+bad = status_of(weekly_range="90d")
+check("weekly_range=90d is a 400 with the error text",
+      bad.status_code == 400 and json.loads(bad.body) == {"error": "weekly_range must be 30d or all"})
+check("weekly_range=all returns range all", status_of(weekly_range="all")["weekly"]["range"]["range"] == "all")
+
+# thinning: 4,000 samples give an "all" series of at most 1,489 points, first sample to now
+R.WITHOUT_CACHE = None
+R.HISTORY = [{"ts": round(now) - (4000 - i) * R.SAMPLE_S, "accounts": pair(0.10)} for i in range(4000)]
+R.RANGE_CACHE.clear()
+big = R.weekly_outlook(now, "all")
+check("4,000 samples thin to at most 1,489 points, first sample first and now last",
+      len(big["series"]) <= 1489 and big["series"][0][0] == R.HISTORY[0]["ts"]
+      and big["series"][-1][0] == round(now) and big["since"] == R.HISTORY[0]["ts"]
+      and len(big["series"]) == len(range(0, 4000, 3)) + 1)
+check("30d is not thinned at 1,441 points or fewer",
+      len(R.weekly_outlook(now, "30d")["series"]) == len([s for s in R.HISTORY
+                                                          if s["ts"] >= now - 30 * 86400]) + 1)
+
+# the stored part is cached until a sample is recorded or the enabled accounts change
+first_part = R.range_stored(now, "all")
+view_was = R.view_samples
+R.view_samples = lambda _now, days=R.VIEW_DAYS: 1 / 0
+try:
+    again = R.weekly_outlook(now, "all")
+    raised = False
+except ZeroDivisionError:
+    raised = True
+R.view_samples = view_was
+check("a second all call with the history unchanged reads no samples",
+      not raised and again == big and R.range_stored(now, "all") is first_part)
+R.HISTORY.append({"ts": round(now) - 100, "accounts": pair(0.10)})
+check("a new sample recomputes it", R.range_stored(now, "all") is not first_part)
+second_part = R.range_stored(now, "all")
+check("...and the same history again reuses it", R.range_stored(now, "all") is second_part)
+R.ACCOUNTS["b"] = {"name": "b", "disabled": True}
+check("a disabled account recomputes it, without that account's capacity",
+      R.range_stored(now, "all") is not second_part and R.weekly_outlook(now, "all")["capacity"] == 100)
+R.ACCOUNTS["b"] = {"name": "b"}
+R.RANGE_CACHE.clear()
+R.HISTORY = []
+check("an empty history gives a series of just now and a rate note",
+      len(R.weekly_outlook(now, "all")["series"]) == 1 and "not enough history" in R.weekly_outlook(now, "30d")["note"])
 
 # --- month_usage: what the stretches starting in the last 30 days used and lost to limits ---
 D = 86400

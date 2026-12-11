@@ -1102,9 +1102,10 @@ def entry_values(entry: list) -> tuple:
     return (*entry[:4], *([None] * (4 - len(entry[:4]))))
 
 
-def view_samples(now: float) -> list:
-    """The samples of the last VIEW_DAYS plus one for now: all the chart and rate read."""
-    start = now - VIEW_DAYS * 86400
+def view_samples(now: float, days: float = VIEW_DAYS) -> list:
+    """The samples of the last `days` (default VIEW_DAYS) plus one for now: all the chart
+    and rate read."""
+    start = now - days * 86400
     return [s for s in HISTORY if s["ts"] >= start] + [{"ts": now, "accounts": weekly_snapshot()}]
 
 
@@ -1141,13 +1142,11 @@ def weekly_rise(seen: dict, name: str, u: float, reset: float) -> float:
     return rise
 
 
-def weekly_series(now: float) -> list:
-    """[ts, used, capacity, spent] in % of one weekly quota. `used` sums each enabled
-    account's current weekly usage (weighted), so it drops at that account's reset;
-    `capacity` sums the weights. `spent` adds up the weekly rises seen since the first
-    sample, so the run-out rate can be measured without resets cancelling usage."""
-    points, spent, seen = [], 0.0, {}
-    for sample in view_samples(now):
+def series_points(samples: list, seen: dict | None = None, spent: float = 0.0) -> tuple:
+    """([ts, used, capacity, spent] per sample, final spent). `seen` (weekly_rise's state)
+    and `spent` carry on from earlier samples; `seen` is updated in place."""
+    points, seen = [], {} if seen is None else seen
+    for sample in samples:
         used = cap = 0.0
         for name, entry in sample["accounts"].items():
             u, reset = entry_values(entry)[:2]
@@ -1157,7 +1156,15 @@ def weekly_series(now: float) -> list:
             used += weight(name) * u
             cap += weight(name)
         points.append([round(sample["ts"]), round(used * 100, 1), round(cap * 100, 1), round(spent * 100, 1)])
-    return points
+    return points, spent
+
+
+def weekly_series(now: float, days: float = VIEW_DAYS) -> list:
+    """[ts, used, capacity, spent] in % of one weekly quota. `used` sums each enabled
+    account's current weekly usage (weighted), so it drops at that account's reset;
+    `capacity` sums the weights. `spent` adds up the weekly rises seen since the first
+    sample, so the run-out rate can be measured without resets cancelling usage."""
+    return series_points(view_samples(now, days))[0]
 
 
 def spend_consume_first(spend: float, order: list, room) -> tuple:
@@ -1230,52 +1237,50 @@ def sim_step(sim: dict, resets: dict, t: float, demand: float, k: dict) -> tuple
     return takes, unmet
 
 
-def weekly_outlook(now: float) -> dict:
-    """The chart's series plus a PROJECT_DAYS projection: every SAMPLE_S, and at each
-    projected weekly reset, spend the burn rate through sim_step (consume-first, soonest
-    weekly reset first), each account held to its weekly ceiling (min(HARD_LIMIT,
-    cap_allowance at that time)) and, where five_hour_ratios knows its k, its 5h limit.
+RANGE_DAYS = {"7d": 7, "30d": 30, "all": HISTORY_DAYS}  # days of history each range draws
+RANGE_POINTS = 1488  # the most points of a stored-sample series before it is thinned
+RANGE_CACHE = {}  # range: (key, part) of range_stored; see its docstring for the key
+
+
+def range_stored(now: float, rng: str) -> dict:
+    """The part of a "30d" or "all" outlook that comes from stored samples, cached per
+    range until a sample is recorded or the set of enabled accounts changes (as
+    WITHOUT_CACHE; the window start is fixed at that compute). `series` is the stored
+    points ([ts, used, capacity]), every ceil(n / RANGE_POINTS)th when n, the stored
+    points plus now, is more than RANGE_POINTS. `rise` and `sec` sum the available
+    stretches (each weighs 1), `k` is five_hour_ratios over the last VIEW_DAYS. `last`
+    (the last sample and its series point), `seen` and `spent` let one call add the
+    stretch from the last sample to now. Rate and k read every sample."""
+    key = (HISTORY[-1]["ts"] if HISTORY else None,
+           tuple(sorted(n for n in ACCOUNTS if not disabled(n))))
+    if rng in RANGE_CACHE and RANGE_CACHE[rng][0] == key:
+        return RANGE_CACHE[rng][1]
+    start = now - RANGE_DAYS[rng] * 86400
+    samples = [s for s in HISTORY if s["ts"] >= start]
+    seen = {}
+    points, spent = series_points(samples, seen)
+    stretches = stretches_of(samples, points)
+    step = -(-(len(points) + 1) // RANGE_POINTS)
+    part = {"series": [p[:3] for p in points[::step]],
+            "last": (samples[-1], points[-1]) if samples else None, "seen": seen, "spent": spent,
+            "rise": sum(r for _, _, r, ok in stretches if ok),
+            "sec": sum(s for _, s, _, ok in stretches if ok),
+            "k": five_hour_ratios(samples, stretches, round(now - VIEW_DAYS * 86400))}
+    RANGE_CACHE[rng] = (key, part)
+    return part
+
+
+def weekly_projection(now: float, rate: float, k: dict, capacity: float) -> dict:
+    """Project `rate` (% of one weekly quota per second) PROJECT_DAYS ahead: every
+    SAMPLE_S, and at each projected weekly reset, spend it through sim_step (consume-first,
+    soonest weekly reset first), each account held to its weekly ceiling (min(HARD_LIMIT,
+    cap_allowance at that time)) and, where `k` (five_hour_ratios) knows it, its 5h limit.
     Demand that finds no room is lost. Usage drops at a projected reset by what that
-    account was projected to use (two points, before and after). `eta` is the first step
-    whose demand goes unmet while every account is at its weekly ceiling; `back` and
-    `back_account` the soonest projected reset after it. The rate
-    covers stretches that start in the last RATE_HISTORY_DAYS: those in the last
-    RATE_RECENT_DAYS weigh 1, older ones RATE_OLDER_WEIGHT, and only stretches with an
-    account available (weekly_stretches) count."""
-    points = weekly_series(now)
-    out = {"series": [p[:3] for p in points], "projection": [], "rate_per_day": None,
-           "eta": None, "back": None, "back_account": None,
-           "capacity": round(sum(weight(n) for n in weekly_snapshot()) * 100)}
-    # Usage cannot rise while no account can serve, so that time would understate
-    # demand: count only the available stretches, the recent week at full weight.
-    recent = now - RATE_RECENT_DAYS * 86400
-    num = den = counted = history_s = 0.0
-    tiers = {True: [0.0, 0.0], False: [0.0, 0.0]}  # recent?: [seconds, rise]
-    for start, sec, rise, ok in weekly_stretches(now):
-        if start < round(now - RATE_HISTORY_DAYS * 86400):  # start is a rounded ts
-            continue
-        history_s += sec
-        if ok:
-            is_recent = start >= recent
-            w = 1.0 if is_recent else RATE_OLDER_WEIGHT
-            num, den, counted = num + w * rise, den + w * sec, counted + sec
-            tiers[is_recent][0] += sec
-            tiers[is_recent][1] += rise
-    out["rate_calc"] = {  # the inputs of the rate below, for the panel's working
-        "recent_days": RATE_RECENT_DAYS, "older_weight": RATE_OLDER_WEIGHT,
-        "history_days": RATE_HISTORY_DAYS, "min_h": RATE_MIN_S / 3600,
-        "history_h": round(history_s / 3600, 1),
-        "recent_h": round(tiers[True][0] / 3600, 1), "older_h": round(tiers[False][0] / 3600, 1),
-        "recent_rise": round(tiers[True][1], 1), "older_rise": round(tiers[False][1], 1)}
-    if counted < RATE_MIN_S:
-        out["note"] = "not enough history with an account available yet to measure a rate"
-        return out
-    rate = num / den  # % of one weekly quota per second
-    out["rate_per_day"] = round(rate * 86400, 1)
+    account was projected to use (two points, before and after). Returns `projection`,
+    `eta` (the first step whose demand goes unmet while every account is at its weekly
+    ceiling) and `back` / `back_account` (the soonest projected reset after it)."""
+    out = {"projection": [], "eta": None, "back": None, "back_account": None}
     snap = weekly_snapshot()
-    if rate <= 0 or not snap:
-        out["note"] = "weekly usage did not rise in the usage history"
-        return out
     resets = {n: e[1] for n, e in snap.items()}
     for n in resets:
         while resets[n] <= now:  # reset passed with no reading since: assume the next week follows
@@ -1284,10 +1289,9 @@ def weekly_outlook(now: float) -> dict:
     for n, (u, _, u5, reset5) in snap.items():
         open_5h = bool(reset5 and reset5 > now)
         sim[n] = [u, resets[n], u5 if open_5h else 0.0, reset5 if open_5h else None]
-    k = five_hour_ratios(view_samples(now), weekly_stretches(now), round(now - VIEW_DAYS * 86400))
 
     def point(t):
-        return [round(t), round(sum(weight(n) * sim[n][0] * 100 for n in sim), 1), out["capacity"]]
+        return [round(t), round(sum(weight(n) * sim[n][0] * 100 for n in sim), 1), capacity]
 
     t, horizon = now, now + PROJECT_DAYS * 86400
     proj = [point(t)]
@@ -1314,19 +1318,97 @@ def weekly_outlook(now: float) -> dict:
     return out
 
 
+def weekly_outlook(now: float, rng: str = "7d") -> dict:
+    """The chart's series plus a PROJECT_DAYS projection (weekly_projection) at the burn
+    rate of range `rng`, which also sets the history drawn (`since` is the first drawn
+    sample's ts). "7d" draws the last 7 days and measures today's rate: the stretches
+    that start in the last RATE_HISTORY_DAYS, those in the last RATE_RECENT_DAYS weighing
+    1 and older ones RATE_OLDER_WEIGHT, only stretches with an account available
+    (weekly_stretches) counting; it feeds the hero, tiles and demand, reports `rate_calc`
+    and is not cached. "30d" and "all" draw the last 30 days and every retained sample
+    and measure the plain average of every available stretch in their window (weight 1,
+    the same RATE_MIN_S minimum), for their chart only; range_stored caches the stored
+    part, while the point at now, its stretch and the projection are computed per call.
+    k is five_hour_ratios over the last VIEW_DAYS (for "30d" and "all" over the stored
+    samples only)."""
+    if rng == "7d":
+        samples = view_samples(now)
+        stretches = stretches_of(samples, series_points(samples)[0])
+        k = five_hour_ratios(samples, stretches, round(now - VIEW_DAYS * 86400))
+        series = weekly_series(now, RANGE_DAYS[rng])
+    else:
+        part = range_stored(now, rng)
+        tail = {"ts": now, "accounts": weekly_snapshot()}
+        (now_pt,), _ = series_points([tail], dict(part["seen"]), part["spent"])
+        series = part["series"] + [now_pt[:3]]
+        k = part["k"]
+        rise, sec = part["rise"], part["sec"]
+        if part["last"]:
+            (_, sec_tail, rise_tail, ok), = stretches_of([part["last"][0], tail], [part["last"][1], now_pt])
+            if ok:
+                rise, sec = rise + rise_tail, sec + sec_tail
+    out = {"range": rng, "since": series[0][0], "series": [p[:3] for p in series],
+           "projection": [], "rate_per_day": None, "eta": None, "back": None, "back_account": None,
+           "capacity": round(sum(weight(n) for n in weekly_snapshot()) * 100)}
+    if rng != "7d":
+        counted, rate = sec, rise / sec if sec else 0.0
+    else:
+        counted, rate = _today_rate(now, stretches, out)
+    if counted < RATE_MIN_S:
+        out["note"] = "not enough history with an account available yet to measure a rate"
+        return out
+    out["rate_per_day"] = round(rate * 86400, 1)
+    if rate <= 0 or not weekly_snapshot():
+        out["note"] = "weekly usage did not rise in the usage history"
+        return out
+    out.update(weekly_projection(now, rate, k, out["capacity"]))
+    return out
+
+
+def _today_rate(now: float, stretches: list, out: dict) -> tuple:
+    """(available seconds counted, rate in % of one weekly quota per second) of the "7d"
+    range, which also fills out["rate_calc"]."""
+    # Usage cannot rise while no account can serve, so that time would understate
+    # demand: count only the available stretches, the recent week at full weight.
+    recent = now - RATE_RECENT_DAYS * 86400
+    num = den = counted = history_s = 0.0
+    tiers = {True: [0.0, 0.0], False: [0.0, 0.0]}  # recent?: [seconds, rise]
+    for start, sec, rise, ok in stretches:
+        if start < round(now - RATE_HISTORY_DAYS * 86400):  # start is a rounded ts
+            continue
+        history_s += sec
+        if ok:
+            is_recent = start >= recent
+            w = 1.0 if is_recent else RATE_OLDER_WEIGHT
+            num, den, counted = num + w * rise, den + w * sec, counted + sec
+            tiers[is_recent][0] += sec
+            tiers[is_recent][1] += rise
+    out["rate_calc"] = {  # the inputs of the rate below, for the panel's working
+        "recent_days": RATE_RECENT_DAYS, "older_weight": RATE_OLDER_WEIGHT,
+        "history_days": RATE_HISTORY_DAYS, "min_h": RATE_MIN_S / 3600,
+        "history_h": round(history_s / 3600, 1),
+        "recent_h": round(tiers[True][0] / 3600, 1), "older_h": round(tiers[False][0] / 3600, 1),
+        "recent_rise": round(tiers[True][1], 1), "older_rise": round(tiers[False][1], 1)}
+    return counted, num / den if den else 0.0  # % of one weekly quota per second
+
+
 RATE_RECENT_DAYS, RATE_HISTORY_DAYS, RATE_OLDER_WEIGHT, RATE_MIN_S = 7, 14, 0.25, 3600
 MONTH_DAYS = 30  # the stretches month_usage counts
 
 
-def weekly_stretches(now: float) -> list:
-    """One (start ts, seconds, spent rise, available) per pair of consecutive
-    weekly_series points over the last VIEW_DAYS plus now. `available` holds when, at the
-    first sample, an enabled account was under both its allowance then and HARD_LIMIT,
-    so time when nothing could serve does not understate a rate.
+def weekly_stretches(now: float, days: float = VIEW_DAYS) -> list:
+    """stretches_of the weekly_series points over the last `days` plus now."""
+    samples = view_samples(now, days)
+    return stretches_of(samples, series_points(samples)[0])
+
+
+def stretches_of(samples: list, points: list) -> list:
+    """One (start ts, seconds, spent rise, available) per pair of consecutive `points`
+    (series_points over `samples`). `available` holds when, at the first sample, an
+    enabled account was under both its allowance then and HARD_LIMIT, so time when
+    nothing could serve does not understate a rate.
     `available` reads the weekly values only: time when every account was 5h-limited
     still counts."""
-    samples = view_samples(now)
-    points = weekly_series(now)
     return [(a[0], b[0] - a[0], b[3] - a[3],
              any(n in ACCOUNTS and not disabled(n) and u < HARD_LIMIT
                  and u < cap_allowance(n, reset, sample["ts"])
@@ -1514,11 +1596,19 @@ def summarize_usage(usage: dict | None) -> dict | None:
 
 
 @app.get("/rotate/status")
-async def rotate_status(request: Request):
+async def rotate_status(request: Request, weekly_range: str | None = None):
     if not panel_allowed(request):
         return JSONResponse({"error": "unknown device key"}, status_code=401)
+    if weekly_range not in (None, "30d", "all"):
+        return JSONResponse({"error": "weekly_range must be 30d or all"}, status_code=400)
     now = time.time()
     outlook = weekly_outlook(now)
+    ranged = {}  # weekly.range: the outlook of the chosen range, for its chart only
+    if weekly_range:
+        picked = weekly_outlook(now, weekly_range)
+        ranged["range"] = {key: picked.get(key) for key in (
+            "range", "since", "series", "projection", "rate_per_day", "eta", "back",
+            "back_account", "capacity", "note")}
     accounts = {}
     for name in ACCOUNTS:
         info = dict(STATE["accounts"].get(name, {}))
@@ -1558,9 +1648,10 @@ async def rotate_status(request: Request):
         "recent_events": STATE["events"][-10:],
         "storage_errors": STORAGE_ERRORS,
         "config": CONFIG_STATUS,
-        "weekly": {**outlook, "demand": weekly_demand(outlook["rate_per_day"]),
+        "weekly": {**{k: v for k, v in outlook.items() if k != "range"},  # "range" is the object below
+                   "demand": weekly_demand(outlook["rate_per_day"]),
                    "month": month_usage(now),
-                   "without": weekly_without(now, outlook["rate_per_day"])},
+                   "without": weekly_without(now, outlook["rate_per_day"]), **ranged},
         "version": {"version": VERSION, "revision": REVISION},
     }
 
