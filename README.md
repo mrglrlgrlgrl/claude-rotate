@@ -384,7 +384,10 @@ rate-limit headers:
   every account was or will be at its limit are shaded. The chart opens on 7.5
   days either side of now (3.5 days on a phone) and scrolls back to the first
   sample. On a wide panel, where all history and the projection fit at 40 px
-  or more per day, the chart shows all of it without scrolling. Hover or tap
+  or more per day, the chart shows all of it without scrolling. With 30 d
+  picked, a panel 600 px or wider draws the whole span with no scrolling, and
+  a phone opens on 3.5 days either side of now and scrolls back like the
+  other ranges. Hover or tap
   for values; **Table** shows the same data as a table. History is sampled
   every 30 min into `usage_history.json` next to `state.json` and kept
   365 days, with the 5h usage and 5h reset of each account in every sample

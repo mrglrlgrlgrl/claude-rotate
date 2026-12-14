@@ -2200,8 +2200,8 @@ function weekly(p,hl){  // p: the series and projection drawn (the chosen range)
   const all=p.series.concat(p.projection.slice(1)), last=p.series[p.series.length-1];
   // The plot scrolls from the first sample to the projection's end and opens centred on now.
   const half=(cw<600?3.5:7.5)*D, x0=Math.min(p.series[0][0],now-half), x1=Math.max(now+half,all[all.length-1][0]);
-  // With at least 40 px per day for the whole span, draw it all and skip the scrolling view.
-  const span=x1-x0, fit=(cw-L-R)/span*D>=40, pps=fit?(cw-L-R)/span:(cw-L-R)/(2*half), st=pps*D<60?2:1;
+  // With at least 40 px per day for the whole span, or 30 d on a card 600 px or wider, draw it all and skip the scrolling view.
+  const span=x1-x0, fit=(cw-L-R)/span*D>=40||(p.range==='30d'&&cw>=600), pps=fit?(cw-L-R)/span:(cw-L-R)/(2*half), ppd=pps*D, st=ppd>=60?1:2*ppd>=45?2:7;
   const ymax=Math.ceil(Math.max(100,...all.map(q=>q[2]))*1.1/50)*50, gs=ymax>300?100:50;
   const X=t=>(t-x0)*pps, Y=v=>T+(1-v/ymax)*(Hh-T-B), PW=Math.ceil(X(x1)+R);
   const path=(a,i)=>a.map((q,k)=>(k?'L':'M')+X(q[0]).toFixed(1)+','+Y(q[i]).toFixed(1)).join('');
