@@ -49,12 +49,15 @@ const context = vm.createContext({URL,URLSearchParams,location:{search:'?key=fak
   assert(!elements.weekly.innerHTML.includes('58.5') && !elements.weekly.innerHTML.includes('per week') && elements.weekly.innerHTML.split('At the current rate').length===2,'the demand line must print no second rate');
   const E='&lt;mark data-audit=&quot;marker&quot;&gt;&amp;&#39;&quot;&lt;/mark&gt;', rcalc=()=>elements['rate-calc'].innerHTML;
   assert(panel.includes('popovertarget="rate-calc"') && panel.includes('id="rate-calc" popover'),'the How button or the popover is missing');
-  // one two-line header on the three cards with a selector: a .card-head (h2 and .seg), then a .card-sub
-  for(const [id,title] of [['wk-period','Weekly quota, all accounts'],['period','By model'],['acct-period','By account']])
-    assert(new RegExp(`<div class="card-head"><h2>${title}</h2><span class="seg" id="${id}"></span></div>`).test(panel),'.card-head with the h2 and selector missing for '+id);
+  // the weekly card has the two-line header: a .card-head (h2 and .seg), then a .card-sub
+  assert(panel.includes('<div class="card-head"><h2>Weekly quota, all accounts</h2><span class="seg" id="wk-period"></span></div>'),'.card-head with the h2 and selector missing for wk-period');
   assert(/<div class="card-sub"><span id="wk-head">[^<]*<\/span>\s*<span class="legend">[\s\S]*?<button class="linkbtn" id="tbl">Table<\/button><\/div>/.test(panel),'the weekly .card-sub must hold wk-head, the legend and the Table button');
-  for(const id of ['model-since','acct-since']) assert(panel.includes(`</span></div><div class="card-sub" id="${id}"></div>`) && !new RegExp(`<h2>[^<]*<span id="${id}"`).test(panel),id+' must be a .card-sub after its .card-head, not inside the h2');
-  assert(panel.includes('.card-sub:empty{display:none}'),'an empty .card-sub must be hidden');
+  // By model and By account keep one h2 line: title, the since note, then the selector, with no card-head or card-sub
+  for(const [title,since,seg] of [['By model','model-since','period'],['By account','acct-since','acct-period']]){
+    assert(panel.includes(`<div class="card"><h2>${title} <span id="${since}" class="muted"></span><span class="seg" id="${seg}"></span></h2>`),title+' must keep its one-line h2 with the since note beside the title');
+    assert(!new RegExp(`<div class="card-(head|sub)"[^>]*>(?:(?!</div>)[\\s\\S])*(<h2>${title}|id="${since}")`).test(panel),title+' must not use a card-head or card-sub');
+  }
+  assert(!panel.includes('.card-sub:empty'),'the .card-sub:empty rule must be gone');
   for(const line of ['<p><b>Burn rate working</b></p>',
     '<p>Window: the last 14 days, 14 days of history measured.</p>',
     '<p>Last 7 days, weight 1: 168 h with an account available; usage rose 60%.</p>',

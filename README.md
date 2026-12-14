@@ -448,11 +448,10 @@ rate-limit headers:
   today included.
 - **By model** and **by account**, each with its own 24 h / 7 d / 30 d / all
   time selector (by account starts at 24 h; account history beyond 24 h
-  starts when the account totals were first recorded). Each card's header
-  has two lines: the title and selector, then a "since" note with the first
-  recorded day. The note shows for All time, and for 7 d or 30 d only when
-  the data starts after the range's first day; 24 h never has one, and the
-  second line is hidden when there is no note. At 24 h a model sent by two or more devices carries a
+  starts when the account totals were first recorded). Both headings show
+  "since" with the first recorded day beside the title, for All time, and
+  for 7 d or 30 d only when the data starts after the range's first day;
+  24 h never has one. At 24 h a model sent by two or more devices carries a
   triangle and can be clicked to show one row per device, each with its own
   requests, tokens, cache share and cost; a model from one device has none.
   Longer periods show no device rows, because the totals keep device and

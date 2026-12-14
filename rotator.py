@@ -2073,7 +2073,7 @@ PANEL_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta
  .card{position:relative;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px 18px;overflow-x:auto}
  .card h2{font-size:13px;font-weight:600;color:var(--ink2);margin:0 0 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
  .card-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px} .card-head h2{margin:0}
- .card-sub{display:flex;align-items:center;flex-wrap:wrap;gap:10px;font-size:12px;color:var(--muted);font-weight:400;margin:-4px 0 12px} .card-sub:empty{display:none}
+ .card-sub{display:flex;align-items:center;flex-wrap:wrap;gap:10px;font-size:12px;color:var(--muted);font-weight:400;margin:-4px 0 12px}
  .banner{display:flex;gap:10px;padding:10px 14px;border-radius:10px;border:1px solid var(--border);color:var(--ink2);margin-bottom:8px}
  .banner.warn{border-color:rgba(250,178,25,.35);background:rgba(250,178,25,.06)} .banner.warn b{color:var(--warn)}
  .kpis{display:grid;grid-template-columns:1.6fr repeat(4,1fr);gap:16px}
@@ -2141,8 +2141,8 @@ PANEL_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta
  <div id="weekly" class="muted">collecting data</div><div class="tip" id="tip"></div></section>
 <section class="card"><h2>Devices</h2><table id="devices"></table></section>
 <section class="split">
- <div class="card"><div class="card-head"><h2>By model</h2><span class="seg" id="period"></span></div><div class="card-sub" id="model-since"></div><table id="models"></table><div id="model-pie"></div></div>
- <div class="card"><div class="card-head"><h2>By account</h2><span class="seg" id="acct-period"></span></div><div class="card-sub" id="acct-since"></div><table id="by-account"></table><div id="account-pie"></div></div>
+ <div class="card"><h2>By model <span id="model-since" class="muted"></span><span class="seg" id="period"></span></h2><table id="models"></table><div id="model-pie"></div></div>
+ <div class="card"><h2>By account <span id="acct-since" class="muted"></span><span class="seg" id="acct-period"></span></h2><table id="by-account"></table><div id="account-pie"></div></div>
 </section>
 <section class="card"><h2>Recent switches</h2><div class="timeline" id="events"></div></section>
 <p class="muted small">Cost-equivalent = API list prices (cache read 0.1&times;, write 1.25&times;); actual spend is covered by the subscriptions. <span id="ver"></span></p>
