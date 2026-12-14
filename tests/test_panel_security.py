@@ -49,6 +49,12 @@ const context = vm.createContext({URL,URLSearchParams,location:{search:'?key=fak
   assert(!elements.weekly.innerHTML.includes('58.5') && !elements.weekly.innerHTML.includes('per week') && elements.weekly.innerHTML.split('At the current rate').length===2,'the demand line must print no second rate');
   const E='&lt;mark data-audit=&quot;marker&quot;&gt;&amp;&#39;&quot;&lt;/mark&gt;', rcalc=()=>elements['rate-calc'].innerHTML;
   assert(panel.includes('popovertarget="rate-calc"') && panel.includes('id="rate-calc" popover'),'the How button or the popover is missing');
+  // one two-line header on the three cards with a selector: a .card-head (h2 and .seg), then a .card-sub
+  for(const [id,title] of [['wk-period','Weekly quota, all accounts'],['period','By model'],['acct-period','By account']])
+    assert(new RegExp(`<div class="card-head"><h2>${title}</h2><span class="seg" id="${id}"></span></div>`).test(panel),'.card-head with the h2 and selector missing for '+id);
+  assert(/<div class="card-sub"><span id="wk-head">[^<]*<\/span>\s*<span class="legend">[\s\S]*?<button class="linkbtn" id="tbl">Table<\/button><\/div>/.test(panel),'the weekly .card-sub must hold wk-head, the legend and the Table button');
+  for(const id of ['model-since','acct-since']) assert(panel.includes(`</span></div><div class="card-sub" id="${id}"></div>`) && !new RegExp(`<h2>[^<]*<span id="${id}"`).test(panel),id+' must be a .card-sub after its .card-head, not inside the h2');
+  assert(panel.includes('.card-sub:empty{display:none}'),'an empty .card-sub must be hidden');
   for(const line of ['<p><b>Burn rate working</b></p>',
     '<p>Window: the last 14 days, 14 days of history measured.</p>',
     '<p>Last 7 days, weight 1: 168 h with an account available; usage rose 60%.</p>',
@@ -148,10 +154,18 @@ const context = vm.createContext({URL,URLSearchParams,location:{search:'?key=fak
   stats.by_model={only:usage};
   elements.period.onclick({target:{dataset:{p:'7 d'}}}); await vm.runInContext('refresh()',context,{timeout:1000});
   assert.equal(slices('model-pie'),7,'the 7 d period must redraw the model pie');
-  for(const p of ['7 d','30 d','All time']){
-    elements.period.onclick({target:{dataset:{p}}}); await vm.runInContext('refresh()',context,{timeout:1000});
-    assert(elements['model-since'].innerHTML.includes('since &lt;mark') && !elements['model-since'].innerHTML.includes('<mark'),p+' must show the escaped since note on By model');
+  for(const [sel,el,name] of [['period','model-since','By model'],['acct-period','acct-since','By account']]){
+    elements[sel].onclick({target:{dataset:{p:'All time'}}}); await vm.runInContext('refresh()',context,{timeout:1000});
+    assert(elements[el].innerHTML.includes('since &lt;mark') && !elements[el].innerHTML.includes('<mark'),'All time must show the escaped since note on '+name);
   }
+  // 7 d and 30 d show the since note only when the data starts after the range's first day (7 d from 6 days back, 30 d from 29); 24 h never does
+  const isoAgo=n=>{const d=new Date(vm.runInContext('Date.now()',context)-n*86400000);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+  for(const [sel,el,key] of [['period','model-since','since'],['acct-period','acct-since','account_since']]) for(const [p,ago,show] of [['7 d',10,false],['30 d',10,true],['30 d',40,false],['24 h',10,false]]){
+    stats.periods[key]=isoAgo(ago);
+    elements[sel].onclick({target:{dataset:{p}}}); await vm.runInContext('refresh()',context,{timeout:1000});
+    assert.equal(elements[el].innerHTML,show?'since '+isoAgo(ago):'',`${el} at ${p} with history ${ago} days back`);
+  }
+  stats.periods.since=value; stats.periods.account_since=value;
   elements.period.onclick({target:{dataset:{p:'7 d'}}}); await vm.runInContext('refresh()',context,{timeout:1000});
   assert(!elements['acct-since'].innerHTML,'24 h must show no since note');
   const acct7=stats.periods['7d'].account, manyAcct={}; for(let i=0;i<8;i++) manyAcct['a'+i]={...usage,cost_usd:10-i};
@@ -285,6 +299,22 @@ const context = vm.createContext({URL,URLSearchParams,location:{search:'?key=fak
   await vm.runInContext('refresh()',context,{timeout:1000});
   assert(scrollWidth(elements.weekly.innerHTML)>1046,'All time must keep the scrolling chart on a wide card');
   delete elements.weekly.clientWidth;
+  // weekly header: 7 d and 30 d name the first day only when the history starts over a day after the range's first day
+  const nowS=vm.runInContext('Date.now()',context)/1000, dayOf=ts=>new Date(ts*1000).toLocaleDateString([],{month:'short',day:'numeric'});
+  elements['wk-period'].onclick({target:{dataset:{p:'30 d'}}});
+  status.weekly={...wkBase,range:rng({since:nowS-30*D})};
+  await vm.runInContext('refresh()',context,{timeout:1000});
+  assert.equal(elements['wk-head'].innerHTML,'summed weekly usage &middot; 30 days + 7.5-day projection','a full 30 d history must show no since');
+  status.weekly={...wkBase,range:rng({since:nowS-10*D})};
+  await vm.runInContext('refresh()',context,{timeout:1000});
+  assert.equal(elements['wk-head'].innerHTML,'summed weekly usage &middot; 30 days since '+dayOf(nowS-10*D)+' + 7.5-day projection','a short 30 d history must name its first day');
+  elements['wk-period'].onclick({target:{dataset:{p:'7 d'}}});
+  status.weekly={...wkBase,since:nowS-3*D};
+  await vm.runInContext('refresh()',context,{timeout:1000});
+  assert.equal(elements['wk-head'].innerHTML,'summed weekly usage &middot; 7 days since '+dayOf(nowS-3*D)+' + 7.5-day projection','a short 7 d history must name its first day');
+  status.weekly={...wkBase,since:nowS-7*D};
+  await vm.runInContext('refresh()',context,{timeout:1000});
+  assert.equal(elements['wk-head'].innerHTML,'summed weekly usage &middot; 7 days + 7.5-day projection','a full 7 d history must show no since');
   elements['wk-period'].onclick({target:{dataset:{p:'All time'}}});
   status.weekly={...wkBase,range:rng({range:'all',since:value,note:value,rate_per_day:null,eta:null})};
   await vm.runInContext('refresh()',context,{timeout:1000});

@@ -2072,6 +2072,8 @@ PANEL_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta
  .spacer{flex:1} .muted{color:var(--muted)} .small{font-size:12px}
  .card{position:relative;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px 18px;overflow-x:auto}
  .card h2{font-size:13px;font-weight:600;color:var(--ink2);margin:0 0 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+ .card-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px} .card-head h2{margin:0}
+ .card-sub{display:flex;align-items:center;flex-wrap:wrap;gap:10px;font-size:12px;color:var(--muted);font-weight:400;margin:-4px 0 12px} .card-sub:empty{display:none}
  .banner{display:flex;gap:10px;padding:10px 14px;border-radius:10px;border:1px solid var(--border);color:var(--ink2);margin-bottom:8px}
  .banner.warn{border-color:rgba(250,178,25,.35);background:rgba(250,178,25,.06)} .banner.warn b{color:var(--warn)}
  .kpis{display:grid;grid-template-columns:1.6fr repeat(4,1fr);gap:16px}
@@ -2131,15 +2133,16 @@ PANEL_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta
  <div class="card tile"><div class="label">Cost-equivalent, 7 d</div><div class="v" id="k-cost">–</div><div class="muted small" id="k-cost-sub"></div></div>
 </section>
 <section class="accounts" id="accounts"></section>
-<section class="card"><h2>Weekly quota, all accounts <span class="seg" id="wk-period"></span> <span class="muted" id="wk-head" style="font-weight:400">summed weekly usage &middot; 7 days + 7.5-day projection</span>
+<section class="card"><div class="card-head"><h2>Weekly quota, all accounts</h2><span class="seg" id="wk-period"></span></div>
+<div class="card-sub"><span id="wk-head">summed weekly usage &middot; 7 days + 7.5-day projection</span>
  <span class="legend"><span><span class="key" style="border-color:var(--s1)"></span>Usage</span><span><span class="key" style="border-color:var(--s2)"></span>Limit</span>
  <span><span class="key dash" style="border-color:var(--muted)"></span>Projected</span><span><span class="key band"></span>&#9940; Every account at its limit</span></span>
- <button class="linkbtn" id="tbl">Table</button></h2>
+ <button class="linkbtn" id="tbl">Table</button></div>
  <div id="weekly" class="muted">collecting data</div><div class="tip" id="tip"></div></section>
 <section class="card"><h2>Devices</h2><table id="devices"></table></section>
 <section class="split">
- <div class="card"><h2>By model <span id="model-since" class="muted"></span><span class="seg" id="period"></span></h2><table id="models"></table><div id="model-pie"></div></div>
- <div class="card"><h2>By account <span id="acct-since" class="muted"></span><span class="seg" id="acct-period"></span></h2><table id="by-account"></table><div id="account-pie"></div></div>
+ <div class="card"><div class="card-head"><h2>By model</h2><span class="seg" id="period"></span></div><div class="card-sub" id="model-since"></div><table id="models"></table><div id="model-pie"></div></div>
+ <div class="card"><div class="card-head"><h2>By account</h2><span class="seg" id="acct-period"></span></div><div class="card-sub" id="acct-since"></div><table id="by-account"></table><div id="account-pie"></div></div>
 </section>
 <section class="card"><h2>Recent switches</h2><div class="timeline" id="events"></div></section>
 <p class="muted small">Cost-equivalent = API list prices (cache read 0.1&times;, write 1.25&times;); actual spend is covered by the subscriptions. <span id="ver"></span></p>
@@ -2164,6 +2167,10 @@ function tok(b){return (b.input_tokens||0)+(b.output_tokens||0)+(b.cache_write||
 function sum(o,f){return Object.values(o||{}).reduce((a,b)=>a+(f(b)||0),0)}
 function when(ts){return new Date(ts*1000).toLocaleString([],{weekday:'short',hour:'2-digit',minute:'2-digit'})}
 function resetTitle(ts){const d=new Date(ts*1000);return d.toLocaleString([],{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+' local / '+d.toISOString().slice(0,16).replace('T',' ')+' UTC'}
+// The first day of a 7 d or 30 d range in the browser's date, as an ISO day (calendar days, today included).
+function rangeStart(n){const d=new Date(); d.setDate(d.getDate()-(n-1)); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+// A since note shows for All time, and for 7 d or 30 d when the data starts after the range's first day; 24 h never has one.
+function sinceNote(since,p){const n={'7d':7,'30d':30}[p]; return since&&(p==='all'||(n&&since>rangeStart(n)))?`since ${esc(since)}`:''}
 function day(ts){return new Date(ts*1000).toLocaleDateString([],{month:'short',day:'numeric'})}
 function dur(s){return s<5400?Math.round(s/60)+' min':s<2*D?(s/H).toFixed(s<10*H?1:0)+' h':(s/D).toFixed(1)+' d'}
 function ago(min){return min==null?'never':min<1?'just now':min<60?min+' min ago':(min/60).toFixed(1)+' h ago'}
@@ -2309,7 +2316,8 @@ async function refresh(){
       +meter('5h',u5,st.switch_threshold,a.reset_5h_in_min>0?'resets in '+dur(a.reset_5h_in_min*60):'window idle',a.reset_5h_in_min>0&&a.reset_5h,null,a.reserve_spendable)
       +meter('7d',u7,st.switch_threshold_7d,a.reset_7d_in_h>0?'resets in '+dur(a.reset_7d_in_h*H):'window idle',a.reset_7d_in_h>0&&a.reset_7d,a,a.reserve_spendable)+'</div>'}).join('');
   const sc=$('wk-scroll'), keep=sc&&sc.scrollWidth?sc.scrollWidth-sc.clientWidth-sc.scrollLeft:null;  // keep the view across redraws
-  const wr=wk.range, span=!wr||wr.range==='7d'?'7 days':wr.range==='30d'?'30 days':'all time since '+esc(day(wr.since));
+  const wr=wk.range, rs=(wr||wk).since, wn=!wr||wr.range==='7d'?7:wr.range==='30d'?30:0;  // short history: the first sample is over a day after the range's first day
+  const span=wn?wn+' days'+(rs>Date.now()/1000-(wn-1)*H*24?' since '+esc(day(rs)):''):'all time since '+esc(day(wr.since));
   $('wk-head').innerHTML=`summed weekly usage &middot; ${span} + 7.5-day projection`;
   $('weekly').innerHTML=weekly(wr||wk,wk);
   const nsc=$('wk-scroll'); if(nsc&&WK) nsc.scrollLeft=keep==null||wkReset?WK.start:nsc.scrollWidth-nsc.clientWidth-keep; wkReset=false;
@@ -2338,8 +2346,8 @@ async function refresh(){
   const accounts=PERIODS[acctPeriod]==='24h'?stats.by_account:(per[PERIODS[acctPeriod]]||{}).account;
   $('by-account').innerHTML=head.replace('{}','Account')+rows(accounts);
   $('account-pie').innerHTML=pie(byCost(accounts));
-  $('model-since').innerHTML=PERIODS[period]!=='24h'&&per.since?`since ${esc(per.since)}`:'';
-  $('acct-since').innerHTML=PERIODS[acctPeriod]!=='24h'&&per.account_since?`since ${esc(per.account_since)}`:'';
+  $('model-since').innerHTML=sinceNote(per.since,PERIODS[period]);
+  $('acct-since').innerHTML=sinceNote(per.account_since,PERIODS[acctPeriod]);
   $('events').innerHTML=(st.recent_events||[]).slice().reverse().map(e=>`<div><span class="muted">${esc(String(e.ts||'').slice(5,16).replace('T',' '))}</span><span>${esc(e.from)} &rarr; ${esc(e.to)}</span><span class="badge" style="margin-left:auto">${esc(e.reason)}</span></div>`).join('')||'<span class="muted">none</span>';
   const ver=st.version||{}; $('ver').innerHTML=`claude-rotate ${esc(ver.version||'dev')}`+(ver.revision?` &middot; ${esc(String(ver.revision).slice(0,7))}`:'');
   $('upd').textContent='updated '+new Date().toLocaleTimeString();
